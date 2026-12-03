@@ -9,7 +9,9 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 
+import '../diagnostico.dart';
 import '../editor_layout.dart';
+import '../trilha.dart';
 
 import 'package:flutter/rendering.dart';
 
@@ -20,6 +22,8 @@ import 'contorno_campo.dart';
 // Quem usa o kit enxerga os tamanhos (Letra, Medida).
 export '../estilo.dart';
 export '../editor_layout.dart' show ElementoLayoutGenerico, editorLayoutAtivo;
+// E as marcas da trilha da tela (o que vai para o log).
+export '../trilha.dart' show ForaDaTrilha, SecaoNaTrilha, TituloNaTrilha, Trilha;
 
 // --------------------------------------------------------------------------- //
 // Trava: uma região desabilitada desabilita tudo o que está dentro dela.
@@ -573,6 +577,7 @@ class Ct extends StatelessWidget {
     this.curva = Curves.linear,
     this.desabilitado = false,
     this.opacidade,
+    this.idLayout,
   });
 
   final Widget? child;
@@ -597,8 +602,16 @@ class Ct extends StatelessWidget {
   final bool desabilitado;
   final double? opacidade;
 
+  /// Com [idLayout], o editor de layout ajusta a cor de fundo, a largura e a altura (faixas,
+  /// cartões, selos). O que está dentro continua ajustável por conta própria.
+  final String? idLayout;
+
   @override
   Widget build(BuildContext context) {
+    final ajuste = ajusteLayout(context, idLayout);
+    final cor = ajuste.fundo ?? this.cor;
+    final largura = ajuste.largura ?? this.largura;
+    final altura = ajuste.altura ?? this.altura;
     final decorado =
         cor != null ||
         borda != null ||
@@ -652,11 +665,30 @@ class Ct extends StatelessWidget {
             : MouseCursor.defer,
         onEnter: aoPairar != null ? (_) => aoPairar!(true) : null,
         onExit: aoPairar != null ? (_) => aoPairar!(false) : null,
-        child: GestureDetector(onTap: aoClicar, child: w),
+        child: GestureDetector(
+          onTap: aoClicar == null ? null : () => Diagnostico.acionar(
+            context.getInheritedWidgetOfExactType<ItemLayoutScope>()?.chave, aoClicar),
+          child: w,
+        ),
       );
     }
     if (opacidade != null) w = Opacity(opacity: opacidade!, child: w);
-    return comTamanho(comDica(dica, w), largura: largura, altura: altura);
+    final pronto = comTamanho(comDica(dica, w), largura: largura, altura: altura);
+    if (idLayout == null) return pronto;
+    return GrupoLayoutScope(
+      id: idLayout!,
+      child: alvoLayout(
+        context,
+        pronto,
+        id: idLayout,
+        nome: 'Caixa',
+        tipo: 'caixa',
+        grupo: true,
+        propriedades: {
+          'fundo': (cor ?? Colors.transparent).toARGB32(),
+        },
+      ),
+    );
   }
 }
 
@@ -674,10 +706,15 @@ class Gesto extends StatelessWidget {
     this.aoArrastar,
     this.aoArrastarFim,
     this.aoDuploToque,
+    this.trilha,
   });
   final Widget child;
   final MouseCursor? cursor;
   final VoidCallback? aoTocar;
+
+  /// Como o toque vai para o log: nulo = o texto que o conteúdo mostra; vazio = não registra
+  /// (o véu de uma janela, por exemplo: o clique solto já diz onde foi).
+  final String? trilha;
   final void Function(TapDownDetails)? aoTocarEm;
   final VoidCallback? aoEntrar;
   final VoidCallback? aoSair;
@@ -697,12 +734,34 @@ class Gesto extends StatelessWidget {
         aoArrastar != null ||
         aoArrastarFim != null ||
         aoDuploToque != null;
+    void anotar(String como) {
+      if (trilha == '') return;
+      final texto = trilha ?? Trilha.textoDe(context);
+      Trilha.acao(
+        context,
+        texto.isEmpty ? '$como em um controle sem texto' : '$como em "$texto"',
+      );
+    }
+
     if (temGesto) {
       w = GestureDetector(
         behavior: HitTestBehavior.translucent,
-        onTap: inerte ? null : aoTocar,
+        onTap: inerte || aoTocar == null
+            ? null
+            : () {
+                anotar('clique');
+                Diagnostico.acionar(
+                  context.getInheritedWidgetOfExactType<ItemLayoutScope>()?.chave,
+                  aoTocar,
+                );
+              },
         onTapDown: inerte ? null : aoTocarEm,
-        onDoubleTap: inerte ? null : aoDuploToque,
+        onDoubleTap: inerte || aoDuploToque == null
+            ? null
+            : () {
+                anotar('clique duplo');
+                aoDuploToque!();
+              },
         onPanStart: inerte ? null : aoArrastarInicio,
         onPanUpdate: inerte ? null : aoArrastar,
         onPanEnd: inerte ? null : aoArrastarFim,
@@ -711,8 +770,13 @@ class Gesto extends StatelessWidget {
     }
     if (cursor != null || aoEntrar != null || aoSair != null) {
       w = MouseRegion(
-        cursor: cursor ?? MouseCursor.defer,
-        onEnter: aoEntrar != null ? (_) => aoEntrar!() : null,
+        // Numa região travada (desabilitada), nada de mãozinha nem realce de hover.
+        cursor: cursor == null
+            ? MouseCursor.defer
+            : inerte
+            ? SystemMouseCursors.basic
+            : cursor!,
+        onEnter: aoEntrar != null && !inerte ? (_) => aoEntrar!() : null,
         onExit: aoSair != null ? (_) => aoSair!() : null,
         child: w,
       );
@@ -854,13 +918,28 @@ class Botao extends StatelessWidget {
 
   final String? idLayout;
 
+  /// Como o botão aparece no log: o rótulo, o texto do conteúdo ou a dica.
+  String _rotuloNaTrilha(BuildContext context) {
+    final r = rotulo?.trim() ?? '';
+    if (r.isNotEmpty) return r;
+    final t = Trilha.textoDe(context);
+    if (t.isNotEmpty) return t;
+    return dica ?? idLayout ?? 'botão sem texto';
+  }
+
   @override
   Widget build(BuildContext context) {
     final ajuste = ajusteLayout(context, idLayout);
     final ativo = !desabilitado && !travado(context);
-    final aperta = ativo ? (aoClicar ?? () {}) : null;
+    final aperta = ativo
+        ? () {
+            Trilha.acao(context, 'clique em "${_rotuloNaTrilha(context)}"');
+            Diagnostico.acionar(idLayout, aoClicar);
+          }
+        : null;
     final longo = ativo ? () {} : null;
     final void Function(bool)? paira = ativo ? (_) {} : null;
+    final fundo = ajuste.fundo ?? this.fundo;
     final base = cor != null || fundo != null
         ? estiloProprio(cor: cor, fundo: fundo, cursor: cursorTrava)
         : ButtonStyle(mouseCursor: cursorTrava);
@@ -911,7 +990,9 @@ class Botao extends StatelessWidget {
                       ajuste.exibir(rotulo!),
                       textAlign: ajuste.alinhamento ?? TextAlign.center,
                     ));
-    final ic = icone == null ? null : Icon(icone, color: corIcone);
+    final ic = icone == null
+        ? null
+        : Icon(icone, color: ajuste.corIcone ?? corIcone);
     Widget b;
     switch (tipo) {
       case TipoBotao.cheio:
@@ -993,19 +1074,65 @@ class Botao extends StatelessWidget {
       id: idLayout,
       nome: rotulo ?? dica ?? 'Botão',
       tipo: 'botao',
-      propriedades: propriedadesTexto(
-        context,
-        ajuste.exibir(textoOriginal),
-        alinhamento: ajuste.alinhamento ?? TextAlign.center,
-        cor:
-            st.foregroundColor?.resolve({}) ??
-            estiloTema?.foregroundColor?.resolve({}) ??
-            (tipo == TipoBotao.cheio
-                ? Theme.of(context).colorScheme.onPrimary
-                : Theme.of(context).colorScheme.primary),
-        estilo: st.textStyle?.resolve({}) ?? estiloTema?.textStyle?.resolve({}),
-      ),
+      propriedades: {
+        ...propriedadesTexto(
+          context,
+          ajuste.exibir(textoOriginal),
+          alinhamento: ajuste.alinhamento ?? TextAlign.center,
+          cor:
+              st.foregroundColor?.resolve({}) ??
+              estiloTema?.foregroundColor?.resolve({}) ??
+              (tipo == TipoBotao.cheio
+                  ? Theme.of(context).colorScheme.onPrimary
+                  : Theme.of(context).colorScheme.primary),
+          estilo:
+              st.textStyle?.resolve({}) ?? estiloTema?.textStyle?.resolve({}),
+        ),
+        'fundo':
+            (fundo ??
+                    estiloTema?.backgroundColor?.resolve({}) ??
+                    (tipo == TipoBotao.cheio
+                        ? Theme.of(context).colorScheme.primary
+                        : Colors.transparent))
+                .toARGB32(),
+        if (icone != null)
+          'corIcone':
+              (ajuste.corIcone ??
+                      corIcone ??
+                      st.foregroundColor?.resolve({}) ??
+                      (tipo == TipoBotao.cheio
+                          ? Theme.of(context).colorScheme.onPrimary
+                          : Theme.of(context).colorScheme.primary))
+                  .toARGB32(),
+      },
     );
+  }
+}
+
+/// Quanto tempo o "certinho" fica no lugar do ícone de copiar.
+const tempoCopiado = Duration(seconds: 5);
+
+/// Marca de "copiado" de um botão de copiar: fica ligada por [tempoCopiado] e volta sozinha ao
+/// ícone de copiar. Cada cópia nova recomeça a contagem.
+class MarcaCopiado extends ValueNotifier<bool> {
+  MarcaCopiado() : super(false);
+  Timer? _volta;
+
+  void marcar() {
+    _volta?.cancel();
+    value = true;
+    _volta = Timer(tempoCopiado, () => value = false);
+  }
+
+  void limpar() {
+    _volta?.cancel();
+    value = false;
+  }
+
+  @override
+  void dispose() {
+    _volta?.cancel();
+    super.dispose();
   }
 }
 
@@ -1051,13 +1178,21 @@ class BotaoIcone extends StatelessWidget {
       autofocus: false,
       enableFeedback: true,
       padding: padding,
-      icon: filho ?? Icon(icone, color: cor),
+      icon: filho ?? Icon(icone, color: ajuste.cor ?? cor),
       iconSize: ajuste.tamanhoFonte ?? tamanho,
       style: (estilo ?? const ButtonStyle()).copyWith(mouseCursor: cursorTrava),
       constraints: restricoes,
       onLongPress: ativo ? () {} : null,
       onHover: ativo ? (_) {} : null,
-      onPressed: ativo ? (aoClicar ?? () {}) : null,
+      onPressed: ativo
+          ? () {
+              Trilha.acao(
+                context,
+                'clique em "${dica ?? idLayout ?? 'botão de ícone sem dica'}"',
+              );
+              Diagnostico.acionar(idLayout, aoClicar);
+            }
+          : null,
     );
     return alvoLayout(
       context,
@@ -1069,7 +1204,52 @@ class BotaoIcone extends StatelessWidget {
       id: idLayout,
       nome: dica ?? 'Botão de ícone',
       tipo: 'icone',
-      propriedades: {'tamanhoFonte': ajuste.tamanhoFonte ?? tamanho ?? 24},
+      propriedades: {
+        'tamanhoFonte': ajuste.tamanhoFonte ?? tamanho ?? 24,
+        'cor':
+            (ajuste.cor ??
+                    cor ??
+                    IconTheme.of(context).color ??
+                    Theme.of(context).colorScheme.onSurfaceVariant)
+                .toARGB32(),
+      },
+    );
+  }
+}
+
+/// Ícone solto (de faixa, de aviso, de cabeçalho): o editor de layout ajusta a cor e o tamanho.
+class Ico extends StatelessWidget {
+  const Ico(
+    this.icone, {
+    super.key,
+    required this.idLayout,
+    this.cor,
+    this.tamanho,
+    this.dica,
+  });
+
+  final IconData icone;
+  final String idLayout;
+  final Color? cor;
+  final double? tamanho;
+  final String? dica;
+
+  @override
+  Widget build(BuildContext context) {
+    final ajuste = ajusteLayout(context, idLayout);
+    final tema = IconTheme.of(context);
+    final cor = ajuste.cor ?? this.cor;
+    final tamanho = ajuste.tamanhoFonte ?? this.tamanho;
+    return alvoLayout(
+      context,
+      comDica(dica, Icon(icone, color: cor, size: tamanho, semanticLabel: dica)),
+      id: idLayout,
+      nome: dica ?? 'Ícone',
+      tipo: 'icone',
+      propriedades: {
+        'tamanhoFonte': tamanho ?? tema.size ?? 24,
+        'cor': (cor ?? tema.color ?? Colors.black).toARGB32(),
+      },
     );
   }
 }
@@ -1089,10 +1269,12 @@ class Marcar extends StatelessWidget {
     this.dica,
     this.tresEstados = false,
     this.compacto = false,
+    this.largura,
     this.estiloRotulo,
     this.sobreposicao,
     this.raioRespingo,
     this.rente = true,
+    this.quebrar = false,
   });
   final bool? valor;
   final String? idLayout;
@@ -1105,6 +1287,7 @@ class Marcar extends StatelessWidget {
   final String? dica;
   final bool tresEstados;
   final bool compacto;
+  final double? largura;
   final TextStyle? estiloRotulo;
   final Color? sobreposicao;
   final double? raioRespingo;
@@ -1114,6 +1297,10 @@ class Marcar extends StatelessWidget {
   /// quando a caixa não começa a linha (no meio de uma linha, dentro de célula/ListTile) ou
   /// quando outro recuo já cuida do alinhamento.
   final bool rente;
+
+  /// O rótulo quebra em mais linhas quando não cabe na largura disponível (use só onde a
+  /// largura é limitada, como numa coluna ou num cartão; numa linha sem limite, deixe falso).
+  final bool quebrar;
 
   /// Folga, de cada lado, entre a área de toque do Checkbox e o quadradinho desenhado.
   static double folga(BuildContext context) {
@@ -1129,16 +1316,29 @@ class Marcar extends StatelessWidget {
     return ((lado - Checkbox.width) / 2).clamp(0, double.infinity).toDouble();
   }
 
-  void _alternar() {
-    if (!tresEstados) {
-      aoMudar?.call(!(valor ?? false));
-    } else if (valor == null) {
-      aoMudar?.call(false);
-    } else if (valor == false) {
-      aoMudar?.call(true);
-    } else {
-      aoMudar?.call(null);
-    }
+  bool? get _seguinte {
+    if (!tresEstados) return !(valor ?? false);
+    if (valor == null) return false;
+    if (valor == false) return true;
+    return null;
+  }
+
+  /// Muda a caixa e deixa dito no log o que foi feito.
+  void _mudar(BuildContext context, bool? v) {
+    final r = rotulo?.trim() ?? '';
+    final nome = r.isNotEmpty
+        ? r
+        : (() {
+            final t = Trilha.textoDe(context);
+            return t.isNotEmpty ? t : (dica ?? idLayout ?? 'caixa sem rótulo');
+          })();
+    final feito = v == true
+        ? 'marcou'
+        : v == false
+        ? 'desmarcou'
+        : 'deixou indefinida';
+    Trilha.acao(context, '$feito a caixa "$nome"');
+    aoMudar?.call(v);
   }
 
   @override
@@ -1148,6 +1348,7 @@ class Marcar extends StatelessWidget {
         context.dependOnInheritedWidgetOfExactType<ItemLayoutScope>()?.chave;
     final ajuste = ajusteLayout(context, id);
     final ativo = aoMudar != null && !desabilitado && !travado(context);
+    final estilo = PadraoControles.rotulo.merge(estiloRotulo);
     final caixa = _Aura(
       ativo: ativo,
       marcado: valor != false && (valor != null || tresEstados),
@@ -1170,26 +1371,36 @@ class Marcar extends StatelessWidget {
               : Colors.transparent,
         ),
         tristate: tresEstados,
-        onChanged: ativo ? (v) => aoMudar?.call(v) : null,
+        onChanged: ativo
+            ? (v) => Diagnostico.acionar(id, () => _mudar(context, v))
+            : null,
       ),
     );
     Widget w = caixa;
     if (rotulo != null || filhoRotulo != null) {
+      final larguraDefinida = (ajuste.largura ?? largura) != null;
       final Widget r =
           filhoRotulo ??
           Text(
             ajuste.exibir(rotulo!),
-            style: PadraoControles.rotulo,
+            style: estilo,
             textAlign: ajuste.alinhamento,
+            maxLines: larguraDefinida ? 1 : null,
+            overflow: larguraDefinida ? TextOverflow.ellipsis : null,
           );
       w = MergeSemantics(
         child: MouseRegion(
           cursor: ativo ? SystemMouseCursors.click : SystemMouseCursors.basic,
           child: GestureDetector(
-            onTap: ativo ? _alternar : null,
+            onTap: ativo
+                ? () => Diagnostico.acionar(id, () => _mudar(context, _seguinte))
+                : null,
             child: Row(
               mainAxisSize: compacto ? MainAxisSize.min : MainAxisSize.max,
-              children: [caixa, r],
+              children: [
+                caixa,
+                if (larguraDefinida || quebrar) Flexible(child: r) else r,
+              ],
             ),
           ),
         ),
@@ -1202,7 +1413,7 @@ class Marcar extends StatelessWidget {
       context,
       comTamanho(
         comDica(dica, w),
-        largura: ajuste.largura,
+        largura: ajuste.largura ?? largura,
         altura: ajuste.altura,
       ),
       id: id,
@@ -1211,7 +1422,7 @@ class Marcar extends StatelessWidget {
       propriedades: propriedadesTexto(
         context,
         ajuste.exibir(rotulo ?? ''),
-        estilo: PadraoControles.rotulo,
+        estilo: estilo,
         alinhamento: ajuste.alinhamento ?? TextAlign.start,
       ),
     );
@@ -1785,6 +1996,7 @@ class _ListaSuspensaState extends State<ListaSuspensa> {
     e.foco.canRequestFocus = widget.editavel;
 
     final menu = MenuSuspenso(
+      nomeNaTrilha: widget.rotulo ?? widget.dicaCampo ?? widget.idLayout,
       emptyActionLabel: widget.rotuloSemResultados,
       onEmptyAction: widget.aoSemResultados,
       key: ValueKey<int>(_chaveDosItens),
@@ -1831,6 +2043,14 @@ class _ListaSuspensaState extends State<ListaSuspensa> {
       onSelected: inerte
           ? null
           : (String? escolha) {
+              final texto = e.textoDe(escolha);
+              final lista = widget.rotulo ?? widget.dicaCampo ?? widget.idLayout ?? 'lista';
+              Trilha.acao(
+                context,
+                escolha == null
+                    ? 'limpou a lista "$lista"'
+                    : 'escolheu "${texto.isEmpty ? escolha : texto}" na lista "$lista"',
+              );
               _valor = escolha;
               e.porValorCru(escolha);
               widget.aoSelecionar?.call(escolha);
@@ -1892,6 +2112,8 @@ class Abas extends StatefulWidget {
     this.aoCriar,
     this.secundaria = false,
     this.desabilitadas = const {},
+    this.calha = 0,
+    this.idLayout,
   });
 
   /// (rótulo, ícone opcional) de cada aba.
@@ -1909,6 +2131,13 @@ class Abas extends StatefulWidget {
   /// Entrega o controlador (para quem precisa trocar de aba por conta própria).
   final ValueChanged<TabController>? aoCriar;
 
+  /// Folga à direita da barra das abas, para os painéis que rolam: a barra de rolagem deles
+  /// fica nela, fora dos cartões, e a barra das abas termina onde termina o conteúdo.
+  final double calha;
+
+  /// O editor de layout ajusta a fonte, a cor da aba aberta e o fundo da barra das abas.
+  final String? idLayout;
+
   @override
   State<Abas> createState() => _AbasState();
 }
@@ -1924,13 +2153,22 @@ class _AbasState extends State<Abas> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    _anotada = _c.index;
     _c.addListener(_mudou);
     widget.aoCriar?.call(_c);
   }
 
   void _mudou() {
-    if (!_c.indexIsChanging) widget.aoMudar?.call(_c.index);
+    if (_c.indexIsChanging) return;
+    if (mounted && _c.index != _anotada) {
+      _anotada = _c.index;
+      Trilha.acao(context, 'abriu a aba "${widget.rotulos[_c.index].$1}"');
+    }
+    widget.aoMudar?.call(_c.index);
   }
+
+  /// A aba que o log já deu como aberta (o controlador avisa mais de uma vez por troca).
+  int _anotada = 0;
 
   @override
   void dispose() {
@@ -1942,56 +2180,124 @@ class _AbasState extends State<Abas> with TickerProviderStateMixin {
   @override
   Widget build(BuildContext context) {
     final inerte = travado(context);
-    // Aba desabilitada: apagada (ícone e rótulo) e sem mãozinha — além de não abrir.
-    final apagado = Theme.of(context).colorScheme.onSurface
-        .withValues(alpha: 0.38);
+    final tema = Theme.of(context);
+    final ajuste = ajusteLayout(context, widget.idLayout);
+    final comIcone = widget.rotulos.any((r) => r.$2 != null);
+    // Cada aba desenha o próprio realce e o próprio cursor: a desabilitada fica apagada, sem
+    // realce de hover e sem mãozinha em toda a área dela (não só no texto).
     final abas = [
       for (final (i, (rotulo, icone)) in widget.rotulos.indexed)
-        if (widget.desabilitadas.contains(i))
-          Tab(
-            icon: icone == null ? null : Icon(icone, color: apagado),
-            child: MouseRegion(
-              cursor: SystemMouseCursors.basic,
-              child: Text(rotulo, style: TextStyle(color: apagado)),
-            ),
-          )
-        else
-          Tab(icon: icone == null ? null : Icon(icone), child: Text(rotulo)),
+        Tab(
+          height: comIcone ? 72 : 46,
+          child: _ItemAba(
+            rotulo: rotulo,
+            icone: icone,
+            desabilitada: widget.desabilitadas.contains(i) || inerte,
+          ),
+        ),
     ];
     void aoTocar(int i) {
-      if (!widget.desabilitadas.contains(i)) return;
+      final rotulo = widget.rotulos[i].$1;
+      if (!widget.desabilitadas.contains(i)) {
+        // Dito no toque (a troca só avisa depois da animação).
+        Trilha.acao(
+          context,
+          i == _anotada
+              ? 'clique na aba "$rotulo", que já estava aberta'
+              : 'abriu a aba "$rotulo"',
+        );
+        _anotada = i;
+        return;
+      }
+      Trilha.acao(context, 'clique na aba desabilitada "$rotulo"');
       final volta = _c.previousIndex.clamp(0, _c.length - 1);
       if (volta != _c.index) _c.index = volta;
     }
 
+    // O realce de hover e o de toque vêm das abas; o do foco pelo teclado continua na barra.
+    final realce = WidgetStateProperty.resolveWith<Color?>(
+      (estados) => estados.contains(WidgetState.focused)
+          ? tema.colorScheme.onSurface.withValues(alpha: 0.12)
+          : Colors.transparent,
+    );
+    final corAberta = ajuste.cor;
+    final estiloRotulo = ajuste.temFonte
+        ? ajuste.estilo(tema.textTheme.titleSmall ?? const TextStyle())
+        : null;
+    Widget barra = widget.secundaria
+        ? TabBar.secondary(
+            controller: _c,
+            dividerHeight: 0,
+            tabAlignment: TabAlignment.start,
+            isScrollable: true,
+            indicatorWeight: 2.0,
+            indicatorPadding: EdgeInsets.zero,
+            labelPadding: EdgeInsets.zero,
+            overlayColor: realce,
+            splashFactory: NoSplash.splashFactory,
+            mouseCursor: SystemMouseCursors.basic,
+            labelColor: corAberta,
+            indicatorColor: corAberta,
+            labelStyle: estiloRotulo,
+            unselectedLabelStyle: estiloRotulo,
+            onTap: aoTocar,
+            onHover: (_, _) {},
+            tabs: abas,
+          )
+        : TabBar(
+            controller: _c,
+            dividerHeight: 0,
+            tabAlignment: TabAlignment.start,
+            isScrollable: true,
+            indicatorWeight: 2.0,
+            // A folga das abas agora é delas (por causa do realce): o traço continua só embaixo
+            // do rótulo, como antes.
+            indicatorSize: TabBarIndicatorSize.tab,
+            indicatorPadding: const EdgeInsets.symmetric(horizontal: 16),
+            labelPadding: EdgeInsets.zero,
+            overlayColor: realce,
+            splashFactory: NoSplash.splashFactory,
+            mouseCursor: SystemMouseCursors.basic,
+            labelColor: corAberta,
+            indicatorColor: corAberta,
+            labelStyle: estiloRotulo,
+            unselectedLabelStyle: estiloRotulo,
+            onTap: aoTocar,
+            onHover: (_, _) {},
+            tabs: abas,
+          );
+    if (ajuste.fundo != null) {
+      barra = ColoredBox(color: ajuste.fundo!, child: barra);
+    }
+    final id = widget.idLayout;
+    if (id != null) {
+      barra = alvoLayout(
+        context,
+        barra,
+        id: id,
+        nome: 'Abas',
+        tipo: 'abas',
+        propriedades: {
+          ...propriedadesTexto(
+            context,
+            '',
+            estilo: estiloRotulo ?? tema.textTheme.titleSmall,
+            cor: corAberta ?? tema.colorScheme.primary,
+          ),
+          'fundo': (ajuste.fundo ?? Colors.transparent).toARGB32(),
+          'somenteLargura': true,
+          'somenteAltura': true,
+        }..remove('texto'),
+      );
+    }
+    final cabecalho = col([barra, divisor(altura: 1)], espaco: 0, justa: true);
     return col([
-      IgnorePointer(
-        ignoring: false,
-        child: widget.secundaria
-            ? TabBar.secondary(
-                controller: _c,
-                dividerHeight: 0,
-                tabAlignment: TabAlignment.start,
-                isScrollable: true,
-                indicatorWeight: 2.0,
-                indicatorPadding: EdgeInsets.zero,
-                onTap: aoTocar,
-                onHover: (_, _) {},
-                tabs: abas,
-              )
-            : TabBar(
-                controller: _c,
-                dividerHeight: 0,
-                tabAlignment: TabAlignment.start,
-                isScrollable: true,
-                indicatorWeight: 2.0,
-                indicatorPadding: EdgeInsets.zero,
-                onTap: aoTocar,
-                onHover: (_, _) {},
-                tabs: abas,
-              ),
-      ),
-      divisor(altura: 1),
+      widget.calha > 0
+          ? Padding(
+              padding: EdgeInsets.only(right: widget.calha),
+              child: cabecalho,
+            )
+          : cabecalho,
       Expanded(
         child: TabBarView(
           controller: _c,
@@ -2002,6 +2308,98 @@ class _AbasState extends State<Abas> with TickerProviderStateMixin {
         ),
       ),
     ], espaco: 0);
+  }
+}
+
+/// Uma aba: ícone e rótulo, com realce de hover e mãozinha só quando ela pode ser aberta.
+class _ItemAba extends StatefulWidget {
+  const _ItemAba({
+    required this.rotulo,
+    required this.icone,
+    required this.desabilitada,
+  });
+
+  final String rotulo;
+  final IconData? icone;
+  final bool desabilitada;
+
+  @override
+  State<_ItemAba> createState() => _ItemAbaState();
+}
+
+class _ItemAbaState extends State<_ItemAba> {
+  bool _sob = false;
+  bool _apertada = false;
+
+  @override
+  void didUpdateWidget(_ItemAba antigo) {
+    super.didUpdateWidget(antigo);
+    if (widget.desabilitada) {
+      _sob = false;
+      _apertada = false;
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final cores = Theme.of(context).colorScheme;
+    final apagado = cores.onSurface.withValues(alpha: 0.38);
+    final desabilitada = widget.desabilitada;
+    final realce = desabilitada || !_sob
+        ? Colors.transparent
+        : cores.onSurface.withValues(alpha: _apertada ? 0.12 : 0.08);
+    final rotulo = Text(
+      widget.rotulo,
+      style: desabilitada ? TextStyle(color: apagado) : null,
+    );
+    final conteudo = widget.icone == null
+        ? rotulo
+        : Column(
+            mainAxisSize: MainAxisSize.min,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(bottom: 2),
+                child: Icon(
+                  widget.icone,
+                  color: desabilitada ? apagado : null,
+                ),
+              ),
+              rotulo,
+            ],
+          );
+    return MouseRegion(
+      cursor: desabilitada
+          ? SystemMouseCursors.basic
+          : SystemMouseCursors.click,
+      onEnter: desabilitada ? null : (_) => setState(() => _sob = true),
+      onExit: (_) {
+        if (_sob || _apertada) {
+          setState(() {
+            _sob = false;
+            _apertada = false;
+          });
+        }
+      },
+      child: Listener(
+        onPointerDown: desabilitada
+            ? null
+            : (_) => setState(() => _apertada = true),
+        onPointerUp: desabilitada
+            ? null
+            : (_) => setState(() => _apertada = false),
+        onPointerCancel: (_) {
+          if (_apertada) setState(() => _apertada = false);
+        },
+        child: ColoredBox(
+          color: realce,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Center(widthFactor: 1, child: conteudo),
+          ),
+        ),
+      ),
+    );
   }
 }
 

@@ -40,12 +40,9 @@ void abrirImportarExportarClientes(App app, VoidCallback aoMudar) {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        titulo,
-                        style: const TextStyle(fontWeight: FontWeight.w700),
-                      ),
+                      Tx(titulo, tema: (_) => const TextStyle(fontWeight: FontWeight.w700), idLayout: 'Texto.clientes_planilha.texto43'),
                       const SizedBox(height: 4),
-                      Text(texto),
+                      Tx(texto, idLayout: 'Texto.clientes_planilha.texto48'),
                       const SizedBox(height: 10),
                       botao,
                     ],
@@ -254,27 +251,24 @@ void _mostrarPrevia(
         children: [
           SizedBox(
             width: 52,
-            child: Text('${l['linha']}', textAlign: TextAlign.right),
+            child: Tx('${l['linha']}', alinhar: TextAlign.right, idLayout: 'Texto.clientes_planilha.texto257'),
           ),
           const SizedBox(width: 10),
           Icon(icone, color: cor, size: 18),
           const SizedBox(width: 6),
           SizedBox(
             width: 110,
-            child: Text(rotulo, style: TextStyle(color: cor)),
+            child: Tx(rotulo, tema: (_) => TextStyle(color: cor), idLayout: 'Texto.clientes_planilha.texto264'),
           ),
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  '${l['documento']}  ·  ${l['nome']}',
-                  style: const TextStyle(fontWeight: FontWeight.w600),
-                ),
+                Tx('${l['documento']}  ·  ${l['nome']}', tema: (_) => const TextStyle(fontWeight: FontWeight.w600), idLayout: 'Texto.clientes_planilha.texto270'),
                 if ('${l['municipio'] ?? ''}'.isNotEmpty)
-                  Text('${l['municipio']}', style: const TextStyle(fontSize: 12)),
+                  Tx('${l['municipio']}', tema: (_) => const TextStyle(fontSize: 12), idLayout: 'Texto.clientes_planilha.texto275'),
                 for (final e in erros)
-                  Text(e, style: TextStyle(color: cor, fontSize: 12)),
+                  Tx(e, tema: (_) => TextStyle(color: cor, fontSize: 12), idLayout: 'Texto.clientes_planilha.texto277'),
               ],
             ),
           ),
@@ -290,11 +284,9 @@ void _mostrarPrevia(
       mainAxisSize: MainAxisSize.min,
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        Text(
-          '${linhas.length} linha(s): $novos nova(s), $existentes já cadastrada(s), '
+        Tx('${linhas.length} linha(s): $novos nova(s), $existentes já cadastrada(s), '
           '$comErro com erro. As linhas com erro não são gravadas; corrija a planilha e '
-          'importe de novo se quiser incluí-las.',
-        ),
+          'importe de novo se quiser incluí-las.', idLayout: 'Texto.clientes_planilha.texto293'),
         const SizedBox(height: 8),
         if (existentes > 0)
           Marcar(

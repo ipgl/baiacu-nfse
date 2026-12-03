@@ -3,33 +3,93 @@
 #include <windows.h>
 #include <shellapi.h>
 
+#include <cstring>
 #include <string>
-#include <optional>
 
 #include "flutter_window.h"
 #include "utils.h"
 #include "startup_guard.h"
 
-namespace {
-// O serviço coordena as operações no banco e dá uma sessão própria a cada cliente.
-bool UsaServicoDeDados(const std::wstring& pasta) {
-  if (GetFileAttributesW((pasta + L"\\installed.marker").c_str()) == INVALID_FILE_ATTRIBUTES) {
-    return false;
-  }
-  SC_HANDLE scm = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
-  if (!scm) return false;
-  SC_HANDLE dados = OpenServiceW(scm, L"BaiacuNFSeDados", SERVICE_QUERY_STATUS);
-  if (dados) CloseServiceHandle(dados);
-  CloseServiceHandle(scm);
-  return dados != nullptr;
+// Na instalacao do Baiacu NFS-e Server, o executavel da pasta "painel" so abre o painel, mesmo
+// sem argumentos (o marcador fica ao lado dele).
+static bool PainelInstalado() {
+  std::wstring caminho(32768, L'\0');
+  caminho.resize(::GetModuleFileNameW(nullptr, caminho.data(),
+                                      static_cast<DWORD>(caminho.size())));
+  const auto barra = caminho.find_last_of(L'\\');
+  if (barra == std::wstring::npos) return false;
+  caminho.resize(barra + 1);
+  caminho += L"painel-servidor.marker";
+  return ::GetFileAttributesW(caminho.c_str()) != INVALID_FILE_ATTRIBUTES;
 }
-}  // namespace
+
+static std::wstring Ambiente(const wchar_t* nome) {
+  std::wstring valor(32768, L'\0');
+  const DWORD tamanho =
+      ::GetEnvironmentVariableW(nome, valor.data(), static_cast<DWORD>(valor.size()));
+  if (tamanho == 0 || tamanho >= valor.size()) return L"";
+  valor.resize(tamanho);
+  return valor;
+}
+
+// Le o ultimo-acesso.json da pasta: true quando o ultimo modo foi o cliente. Sem o arquivo,
+// devolve -1 (a proxima pasta da lista e consultada).
+static int LerUltimoModo(const std::wstring& pasta) {
+  HANDLE arquivo = ::CreateFileW((pasta + L"\\ultimo-acesso.json").c_str(), GENERIC_READ,
+                                 FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                 nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+  if (arquivo == INVALID_HANDLE_VALUE) return -1;
+  char texto[4096] = {};
+  DWORD lidos = 0;
+  const BOOL leu = ::ReadFile(arquivo, texto, sizeof(texto) - 1, &lidos, nullptr);
+  ::CloseHandle(arquivo);
+  return leu && strstr(texto, "\"modo\":\"cliente\"") != nullptr ? 1 : 0;
+}
+
+// Sem argumentos, o Baiacu abre no ultimo modo usado. A tela de acesso guarda a escolha em
+// ultimo-acesso.json (sem espacos), na pasta do modo cliente: <pasta do programa>\cliente na
+// portatil, que vai junto com a pasta, e %LOCALAPPDATA%\BaiacuNFSe na instalada (por usuario
+// do Windows).
+static bool UltimoModoCliente() {
+#ifndef NDEBUG
+  // Em desenvolvimento, cada "computador" simulado tem a propria pasta de perfis.
+  const auto desenvolvimento = Ambiente(L"NFSE_PERFIS_CLIENTE");
+  if (!desenvolvimento.empty()) return LerUltimoModo(desenvolvimento) == 1;
+#endif
+  std::wstring programa(32768, L'\0');
+  programa.resize(::GetModuleFileNameW(nullptr, programa.data(),
+                                       static_cast<DWORD>(programa.size())));
+  const auto barra = programa.find_last_of(L'\\');
+  if (barra == std::wstring::npos) return false;
+  programa.resize(barra);
+  const bool instalado =
+      ::GetFileAttributesW((programa + L"\\installed.marker").c_str()) !=
+      INVALID_FILE_ATTRIBUTES;
+  if (instalado) {
+    const auto local = Ambiente(L"LOCALAPPDATA");
+    return !local.empty() && LerUltimoModo(local + L"\\BaiacuNFSe") == 1;
+  }
+#ifndef NDEBUG
+  // Em desenvolvimento, a pasta "do programa" e a dos dados de desenvolvimento, como na tela.
+  const auto raiz_dev = Ambiente(L"NFSE_RAIZ");
+  if (!raiz_dev.empty()) return LerUltimoModo(raiz_dev + L"\\cliente") == 1;
+#endif
+  return LerUltimoModo(programa + L"\\cliente") == 1;
+}
 
 int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
                       _In_ wchar_t *command_line, _In_ int show_command) {
   auto arguments = GetCommandLineArguments();
   const bool probe = arguments.size() == 1 &&
                      arguments.front() == "--baiacu-validar-inicializacao";
+  const bool painel_servidor = PainelInstalado() ||
+                               (arguments.size() == 1 &&
+                                arguments.front() == "--baiacu-painel-servidor");
+  bool cliente = arguments.size() == 1 && arguments.front() == "--baiacu-cliente";
+  if (arguments.empty() && !painel_servidor && UltimoModoCliente()) {
+    cliente = true;
+    arguments.push_back("--baiacu-cliente");
+  }
   if (probe) {
     // Evita diálogos do Windows se uma DLL da versão candidata não carregar.
     SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOGPFAULTERRORBOX | SEM_NOOPENFILEERRORBOX);
@@ -100,23 +160,17 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
     ShellExecuteExW(&info);
     return EXIT_SUCCESS;
   }
-  // Sem o serviço Baiacu NFSe - Dados (instalação 1.0.0.2 atualizada pelo atualizador automático,
-  // que não registra serviços), o programa abre no modelo anterior: os bancos de ProgramData são
-  // abertos no próprio processo. O núcleo decide isso sozinho (dados_windows::servico_registrado).
-  // Bloquear aqui fazia a conferência de partida do atualizador falhar e a atualização ser desfeita.
-  const bool banco_local = !probe && !UsaServicoDeDados(directory);
-  StartupGuard starting(banco_local);
-  if (starting.duplicate()) return EXIT_SUCCESS;
   wchar_t reabrir_env[8] = {};
   const bool reabrir = GetEnvironmentVariableW(L"NFSE_REABRIR", reabrir_env, 8) > 0 && reabrir_env[0] == L'1';
   SetEnvironmentVariableW(L"NFSE_REABRIR", nullptr);
-  std::optional<MachineGuard> machine;
-  if (banco_local) {
-    machine.emplace(reabrir ? 20000 : 0);
-    if (machine->busy()) {
-      if (!oculta) MachineGuard::Warn();
-      return EXIT_SUCCESS;
-    }
+  Instancia instancia;
+  if (painel_servidor && !instancia.AbrirPainelServidor()) {
+    if (!oculta) Instancia::AvisarPainelServidor();
+    return EXIT_SUCCESS;
+  }
+  if (!probe && !painel_servidor && !instancia.Alternar(cliente, reabrir ? 20000 : 0)) {
+    if (!oculta) Instancia::Avisar(cliente);
+    return EXIT_SUCCESS;
   }
   // As DLLs do programa (Flutter, plugins, nucleo e Visual C++) moram em data\dll, nao ao lado do
   // executavel. O Windows tem de saber disso antes de a primeira delas ser pedida.
@@ -147,10 +201,10 @@ int APIENTRY wWinMain(_In_ HINSTANCE instance, _In_opt_ HINSTANCE prev,
   project.set_dart_entrypoint_arguments(std::move(arguments));
 
   // NFSE_OCULTA=1 (conferencia de partida do compilar_exe.py): a janela nasce fora da tela e nunca e mostrada.
-  FlutterWindow window(project, oculta, &starting);
+  FlutterWindow window(project, oculta, probe || painel_servidor ? nullptr : &instancia);
   Win32Window::Point origin(oculta ? -8000 : 10, oculta ? 40 : 10);
   Win32Window::Size size(oculta ? 1536 : 1280, oculta ? 830 : 720);
-  if (!window.Create(L"Baiacu NFS-e", origin, size)) {
+  if (!window.Create(painel_servidor ? L"Baiacu NFS-e Server" : Instancia::Titulo(cliente), origin, size)) {
     return EXIT_FAILURE;
   }
   window.SetQuitOnClose(true);

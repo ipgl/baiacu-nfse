@@ -41,6 +41,20 @@ pub fn executar(metodo: &str, a: &Value, avisar: crate::despacho::Avisar) -> Opt
         }
         "atualizacao.baixar" => crate::atualizacao::baixar(a["versao"].as_str(), avisar),
         "atualizacao.instalar" => crate::atualizacao::instalar(a["versao"].as_str()),
+        "atualizacao.pelo_instalador" => {
+            crate::atualizacao::pelo_instalador(a["versao"].as_str(), avisar)
+        }
+        // ---- preferências desta instalação (pasta database) -------------------------------- //
+        "preferencias.ler" => (|| {
+            Ok(json!(crate::preferencias_locais::ler_da_tela(
+                texto(a, "chave")?,
+                a["prestador"].as_str().unwrap_or_default(),
+            )?))
+        })(),
+        "preferencias.gravar" => (|| {
+            crate::preferencias_locais::gravar_da_tela(texto(a, "chave")?, texto(a, "valor")?)?;
+            Ok(Value::Null)
+        })(),
         // ---- aparência ------------------------------------------------------------------ //
         "aparencia.carregar" => {
             let (fundo, cartoes) = aparencia::carregar();
@@ -110,6 +124,7 @@ pub fn executar(metodo: &str, a: &Value, avisar: crate::despacho::Avisar) -> Opt
             texto_ou(a, "termo", ""),
             logico(a, "so_erros"),
             a.get("limite").and_then(Value::as_i64).unwrap_or(2000),
+            logico(a, "com_tela"),
         ))),
 
         // ---- backup --------------------------------------------------------------------- //

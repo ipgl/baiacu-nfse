@@ -242,12 +242,13 @@
   },
   {
     "id": "consultar.cancelar_pendente",
-    "rotulo": "Cancelar envio pendente",
+    "rotulo": "Cancelar e conferir envios pendentes",
     "pai": "consultar",
     "padrao": 2,
     "fixo": false,
     "metodos": [
-      "emissao.cancelar_pendente"
+      "emissao.cancelar_pendente",
+      "emissao.conferir_status_cancelado"
     ]
   },
   {
@@ -436,7 +437,9 @@
     "metodos": [
       "cadastro.set_ambiente",
       "cadastro.set_serie",
-      "cadastro.set_proximo_dps"
+      "cadastro.set_proximo_dps",
+      "cadastro.salvar_numeracao",
+      "emissao.conferir_numeracao"
     ]
   },
   {
@@ -565,7 +568,8 @@
     "padrao": 1,
     "fixo": false,
     "metodos": [
-      "atualizacao.instalar"
+      "atualizacao.instalar",
+      "atualizacao.pelo_instalador"
     ]
   },
   {

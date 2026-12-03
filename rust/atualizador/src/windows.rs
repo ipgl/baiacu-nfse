@@ -113,17 +113,13 @@ fn root() -> Result<PathBuf> {
 fn installed() -> Result<PathBuf> {
     let root = root()?;
     update::no_links(&root)?;
-    // Local fixo: nunca recebe pasta de destino, URL ou comando do cliente.
-    let pf = std::env::var_os("ProgramW6432")
-        .or_else(|| std::env::var_os("ProgramFiles"))
-        .ok_or("Program Files ausente")?;
-    let expected = PathBuf::from(pf).join("Baiacu NFS-e");
-    if !root
-        .to_string_lossy()
-        .eq_ignore_ascii_case(&expected.to_string_lossy())
+    // Nunca recebe pasta de destino, URL ou comando do cliente: a pasta é a do próprio
+    // executável e precisa ser a que o instalador registrou no HKLM (só administradores gravam),
+    // ou a padrão em Program Files das versões anteriores.
+    if !update::pasta::e_a_instalada(&root, update::pasta::Produto::Baiacu)
         || !root.join("installed.marker").is_file()
     {
-        return Err("Serviço permitido apenas na instalação em Program Files".into());
+        return Err("Serviço permitido apenas na pasta em que o instalador pôs o Baiacu".into());
     }
     Ok(root)
 }
@@ -278,15 +274,21 @@ fn legados_sem_links(pasta: &Path) -> Result<()> {
         if item.file_type()?.is_dir() {
             legados_sem_links(&caminho)?;
         } else {
-            let arquivo = fs::File::open(&caminho)?;
-            let mut info = BY_HANDLE_FILE_INFORMATION::default();
-            if unsafe { GetFileInformationByHandle(arquivo.as_raw_handle(), &mut info) } == 0 {
-                return Err(io::Error::last_os_error().into());
-            }
-            if info.nNumberOfLinks != 1 {
-                return Err(format!("Vínculo físico recusado em {}", caminho.display()).into());
-            }
+            arquivo_legado_sem_links(&caminho)?;
         }
+    }
+    Ok(())
+}
+
+fn arquivo_legado_sem_links(caminho: &Path) -> Result<()> {
+    update::no_links(caminho)?;
+    let arquivo = fs::File::open(caminho)?;
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    if unsafe { GetFileInformationByHandle(arquivo.as_raw_handle(), &mut info) } == 0 {
+        return Err(io::Error::last_os_error().into());
+    }
+    if info.nNumberOfLinks != 1 {
+        return Err(format!("Vínculo físico recusado em {}", caminho.display()).into());
     }
     Ok(())
 }
@@ -344,21 +346,42 @@ fn preparar_dados(root: &Path) -> Result<()> {
     update::no_links(&dados)?;
     fs::create_dir_all(&dados)?;
     let sid = sid_dados()?;
-    // Usuários comuns precisam atravessar a raiz, sem poder trocar seus subdiretórios.
-    aplicar_acl(&dados, &format!("(A;;0x1200a9;;;BU)(A;;0x1200a9;;;{sid})"))?;
+    // Usuários comuns só atravessam a raiz, sem poder trocar seus subdiretórios. O serviço de
+    // dados administra a pasta de dados inteira: cria, altera e apaga o que precisar, e o que
+    // ele criar na raiz herda isso (os usuários comuns não enxergam o que ele cria ali). A pasta
+    // do programa, em Arquivos de Programas, continua fora do alcance dele.
+    aplicar_acl(&dados, &format!("(A;;0x1200a9;;;BU)(A;OICI;0x1301bf;;;{sid})"))?;
     for (nome, leitores) in [("database", ""), ("logs", "(A;OICI;0x1200a9;;;BU)")] {
         let pasta = dados.join(nome);
         update::no_links(&pasta)?;
         fs::create_dir_all(&pasta)?;
         aplicar_acl(&pasta, &format!("(A;OICI;0x1301bf;;;{sid}){leitores}"))?;
-        legados_sem_links(&pasta)?;
         // Retira DACLs e proprietários explícitos dos arquivos das instalações antigas.
         for filho in fs::read_dir(&pasta)? {
-            let filho = filho?.path();
+            let item = filho?;
+            if nome == "logs" && item.file_name() == "diagnostico" {
+                continue;
+            }
+            let filho = item.path();
+            if item.file_type()?.is_dir() {
+                legados_sem_links(&filho)?;
+            } else {
+                arquivo_legado_sem_links(&filho)?;
+            }
             icacls(&filho, &["/reset", "/T", "/L", "/Q"])?;
             icacls(&filho, &["/setowner", "*S-1-5-32-544", "/T", "/L", "/Q"])?;
         }
     }
+    // A interface também registra falhas quando o serviço de dados está parado.
+    // Cada usuário cria seus diagnósticos sem poder alterar os logs do serviço ou de outros usuários.
+    // O serviço de dados lê e apaga: a limpeza pelo prazo e o pacote do suporte passam por ele.
+    let diagnostico = dados.join("logs").join("diagnostico");
+    update::no_links(&diagnostico)?;
+    fs::create_dir_all(&diagnostico)?;
+    aplicar_acl(
+        &diagnostico,
+        &format!("(A;;0x1200af;;;BU)(A;OICIIO;FA;;;CO)(A;OICI;0x1301bf;;;{sid})"),
+    )?;
     let legado = root.join("database-legado");
     if legado.is_dir() {
         legados_sem_links(&legado)?;
@@ -646,7 +669,7 @@ fn service_update(args: Vec<OsString>, running: impl FnOnce() -> Result<()>) -> 
             .map(str::to_owned)
             .ok_or_else(|| format!("Release sem {name}").into())
     };
-    // Dentro de Program Files (ACL protegida), jamais em ProgramData gravável ou TEMP do cliente.
+    // Dentro da pasta instalada (ACL protegida), jamais em ProgramData gravável ou TEMP do cliente.
     let temp = tempfile::Builder::new()
         .prefix("stage-")
         .tempdir_in(root.join("service"))?;
@@ -830,8 +853,12 @@ fn watch() -> Result<()> {
 }
 pub fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
-    // --check e --verify são consultas rápidas da tela: não poluem o registro.
-    if !matches!(args.get(1).map(String::as_str), None | Some("--check" | "--verify"))
+    // --check e --verify são consultas rápidas da tela: não poluem o registro. As da pasta rodam
+    // de uma cópia temporária do instalador, longe de qualquer pasta do Baiacu.
+    if !matches!(
+        args.get(1).map(String::as_str),
+        None | Some("--check" | "--verify" | "--conferir-pasta" | "--proteger-pasta")
+    )
         && let Ok(raiz) = root()
     {
         update::definir_log(raiz.join("service/atualizador.log"));
@@ -859,6 +886,33 @@ fn executar(args: &[String]) -> Result<()> {
             let m = update::verify(&fs::read(signature)?, update::PUBLIC_KEY, version)?;
             if update::hash(Path::new(zip))? != m.sha256 {
                 return Err("ZIP não corresponde à assinatura".into());
+            }
+            Ok(())
+        }
+        // Do instalador: `--conferir-pasta <baiacu|servidor> <pasta> <resposta>` e
+        // `--proteger-pasta <pasta> <resposta>`. O motivo de uma recusa vai para o arquivo de
+        // resposta, em UTF-8, e o código de saída diz o resultado: nenhuma janela aparece.
+        Some("--conferir-pasta") => {
+            let (Some(produto), Some(pasta), Some(resposta)) = (args.get(2), args.get(3), args.get(4)) else {
+                std::process::exit(3);
+            };
+            let motivo = match update::pasta::Produto::de(produto) {
+                Some(produto) => update::pasta::conferir(Path::new(pasta), produto).err(),
+                None => Some("Produto desconhecido.".into()),
+            };
+            if let Some(motivo) = motivo {
+                let _ = fs::write(resposta, motivo);
+                std::process::exit(2);
+            }
+            Ok(())
+        }
+        Some("--proteger-pasta") => {
+            let (Some(pasta), Some(resposta)) = (args.get(2), args.get(3)) else {
+                std::process::exit(3);
+            };
+            if let Err(erro) = update::pasta::proteger(Path::new(pasta)) {
+                let _ = fs::write(resposta, erro.to_string());
+                std::process::exit(2);
             }
             Ok(())
         }

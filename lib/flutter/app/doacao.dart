@@ -80,14 +80,11 @@ class _BotaoContribuirState extends State<BotaoContribuir> {
                   child: Icon(Icons.favorite, size: 18, color: frente),
                 ),
                 const SizedBox(width: 8),
-                Text(
-                  'Clique para contribuir',
-                  style: TextStyle(
+                Tx('Clique para contribuir', tema: (_) => TextStyle(
                     fontSize: Letra.texto,
                     fontWeight: FontWeight.w600,
                     color: frente,
-                  ),
-                ),
+                  ), idLayout: 'Texto.doacao.cliqueParaContribuir'),
               ],
             ),
           );
@@ -224,28 +221,22 @@ class _JanelaDoacao {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  primeira ? 'Sua primeira NFS-e saiu! 🎉' : 'Este emissor é gratuito, e continua assim com a sua ajuda',
-                  style: const TextStyle(
+                Tx(primeira ? 'Sua primeira NFS-e saiu! 🎉' : 'Este emissor é gratuito, e continua assim com a sua ajuda', tema: (_) => const TextStyle(
                     color: Colors.white,
                     fontSize: 19,
                     fontWeight: FontWeight.w800,
                     height: 1.25,
-                  ),
-                ),
+                  ), idLayout: 'Texto.doacao.texto227'),
                 const SizedBox(height: 8),
-                Text(
-                  '${primeira ? 'Que bom que deu certo. ' : ''}'
+                Tx('${primeira ? 'Que bom que deu certo. ' : ''}'
                   'O ${info['projeto'] ?? 'Baiacu NFS-e'} é feito de forma independente, '
                   'tem código aberto e não tem anúncio nem mensalidade. Cada doação '
                   'incentiva a manter o programa atualizado, acompanhar as mudanças da SEFIN, '
-                  'corrigir erros e trazer novidades para todo mundo.',
-                  style: TextStyle(
+                  'corrigir erros e trazer novidades para todo mundo.', tema: (_) => TextStyle(
                     color: Colors.white.withValues(alpha: 0.92),
                     fontSize: Letra.texto + 0.5,
                     height: 1.45,
-                  ),
-                ),
+                  ), idLayout: 'Texto.doacao.texto237'),
                 if (emissoes > 1) ...[
                   const SizedBox(height: 12),
                   Container(
@@ -263,14 +254,11 @@ class _JanelaDoacao {
                           size: 14,
                         ),
                         const SizedBox(width: 6),
-                        Text(
-                          'Você já emitiu $emissoes notas em produção com ele',
-                          style: const TextStyle(
+                        Tx('Você já emitiu $emissoes notas em produção com ele', tema: (_) => const TextStyle(
                             color: Colors.white,
                             fontSize: Letra.apoio,
                             fontWeight: FontWeight.w600,
-                          ),
-                        ),
+                          ), idLayout: 'Texto.doacao.texto266'),
                       ],
                     ),
                   ),
@@ -308,21 +296,15 @@ class _JanelaDoacao {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text(
-                  titulo,
-                  style: const TextStyle(
+                Tx(titulo, tema: (_) => const TextStyle(
                     fontSize: Letra.texto,
                     fontWeight: FontWeight.w700,
-                  ),
-                ),
+                  ), idLayout: 'Texto.doacao.texto311'),
                 const SizedBox(height: 2),
-                Text(
-                  texto,
-                  style: TextStyle(
+                Tx(texto, tema: (_) => TextStyle(
                     fontSize: Letra.apoio,
                     color: esquema.onSurfaceVariant,
-                  ),
-                ),
+                  ), idLayout: 'Texto.doacao.texto319'),
               ],
             ),
           ),
@@ -381,11 +363,7 @@ class _JanelaDoacao {
         const SizedBox(height: 8),
         SizedBox(
           width: 212,
-          child: Text(
-            legenda,
-            textAlign: TextAlign.center,
-            style: const TextStyle(fontSize: Letra.apoio, color: Colors.grey),
-          ),
+          child: Tx(legenda, alinhar: TextAlign.center, tema: (_) => const TextStyle(fontSize: Letra.apoio, color: Colors.grey), idLayout: 'Texto.doacao.texto384'),
         ),
       ],
     ],
@@ -402,13 +380,10 @@ class _JanelaDoacao {
         Icon(Icons.info_outline, color: esquema.onSurfaceVariant),
         const SizedBox(width: 10),
         Expanded(
-          child: Text(
-            texto,
-            style: TextStyle(
+          child: Tx(texto, tema: (_) => TextStyle(
               fontSize: Letra.texto,
               color: esquema.onSurfaceVariant,
-            ),
-          ),
+            ), idLayout: 'Texto.doacao.texto405'),
         ),
       ],
     ),
@@ -435,13 +410,10 @@ class _JanelaDoacao {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Text(
-                'Escolha a moeda',
-                style: TextStyle(
+              Tx('Escolha a moeda', tema: (_) => TextStyle(
                   fontSize: Letra.subtitulo,
                   fontWeight: FontWeight.w700,
-                ),
-              ),
+                ), idLayout: 'Texto.doacao.escolhaAMoeda'),
               const SizedBox(height: 10),
               Wrap(
                 spacing: 8,
@@ -450,7 +422,7 @@ class _JanelaDoacao {
                   for (final (i, m) in _cripto.indexed)
                     ChoiceChip(
                       avatar: _iconeMoeda(m, 20),
-                      label: Text('${m['simbolo']}'),
+                      label: Tx('${m['simbolo']}', idLayout: 'Texto.doacao.texto453'),
                       selected: i == _moeda,
                       showCheckmark: false,
                       labelStyle: TextStyle(
@@ -490,14 +462,11 @@ class _JanelaDoacao {
                     ),
                     const SizedBox(width: 8),
                     Expanded(
-                      child: Text(
-                        'Envie ${c['moeda']} (${c['simbolo']}) somente pela rede '
-                        '${c['rede']}. Outra rede pode perder a doação.',
-                        style: TextStyle(
+                      child: Tx('Envie ${c['moeda']} (${c['simbolo']}) somente pela rede '
+                        '${c['rede']}. Outra rede pode perder a doação.', tema: (_) => TextStyle(
                           fontSize: Letra.apoio,
                           color: Colors.orange.shade900,
-                        ),
-                      ),
+                        ), idLayout: 'Texto.doacao.texto493'),
                     ),
                   ],
                 ),
@@ -519,23 +488,17 @@ class _JanelaDoacao {
                             children: [
                               _iconeMoeda(c, 16),
                               const SizedBox(width: 6),
-                              Text(
-                                '${c['moeda']} (${c['simbolo']}) · rede ${c['rede']}',
-                                style: TextStyle(
+                              Tx('${c['moeda']} (${c['simbolo']}) · rede ${c['rede']}', tema: (_) => TextStyle(
                                   fontSize: Letra.apoio,
                                   color: esquema.onSurfaceVariant,
-                                ),
-                              ),
+                                ), idLayout: 'Texto.doacao.texto522'),
                             ],
                           ),
                           const SizedBox(height: 2),
-                          Text(
-                            'Endereço',
-                            style: TextStyle(
+                          Tx('Endereço', tema: (_) => TextStyle(
                               fontSize: Letra.apoio,
                               color: esquema.onSurfaceVariant,
-                            ),
-                          ),
+                            ), idLayout: 'Texto.doacao.endereco'),
                           const SizedBox(height: 2),
                           SelectableText(
                             endereco,
@@ -577,10 +540,7 @@ class _JanelaDoacao {
       errorBuilder: (_, _, _) => CircleAvatar(
         radius: tamanho / 2,
         backgroundColor: _violeta,
-        child: Text(
-          simbolo.isEmpty ? '?' : simbolo[0].toUpperCase(),
-          style: TextStyle(color: Colors.white, fontSize: tamanho * 0.55),
-        ),
+        child: Tx(simbolo.isEmpty ? '?' : simbolo[0].toUpperCase(), tema: (_) => TextStyle(color: Colors.white, fontSize: tamanho * 0.55), idLayout: 'Texto.doacao.texto580'),
       ),
     );
   }

@@ -1,7 +1,7 @@
 name: emissor_nfse
 description: "Baiacu NFS-e"
 publish_to: 'none'
-version: 1.0.0+7
+version: 1.0.0+8
 
 environment:
   sdk: ^3.12.2
@@ -12,12 +12,25 @@ dependencies:
   flutter_localizations:
     sdk: flutter
 
+  crypto: ^3.0.7
   ffi: ^2.2.0
+  file_selector_windows: ^0.9.3+6
   flutter_svg: ^2.3.0
   flutter_quill: 11.5.1
+  web: ^1.1.1
 
 flutter:
   uses-material-design: true
 
   assets:
     - assets/images/
+    - configs/layout_visual.json
+    - assets/fonts/LICENSE.txt
+  fonts:
+    - family: Selawik
+      fonts:
+        - asset: assets/fonts/selawk.ttf
+        - asset: assets/fonts/selawksb.ttf
+          weight: 600
+        - asset: assets/fonts/selawkb.ttf
+          weight: 700

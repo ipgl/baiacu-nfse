@@ -258,7 +258,13 @@ pub fn executar(metodo: &str, a: &Value) -> Option<Res<Value>> {
             )
         })(),
         "cadastro.delete_tomador" => (|| {
-            cadastro::delete_tomador(texto(a, "prestador")?, texto(a, "tomador")?)?;
+            let prestador = texto(a, "prestador")?;
+            let tomador = texto(a, "tomador")?;
+            if let Some(revisao) = opcional(a, "revisao") {
+                cadastro::excluir_tomador_versionado(prestador, tomador, revisao, |_| Ok(()))?;
+            } else {
+                cadastro::delete_tomador(prestador, tomador)?;
+            }
             Ok(Value::Null)
         })(),
         "cadastro.tomador_cadastrado" => (|| {
@@ -268,13 +274,31 @@ pub fn executar(metodo: &str, a: &Value) -> Option<Res<Value>> {
             )?)
         })(),
         "cadastro.get_tomador_form" => (|| {
-            js(cadastro::get_tomador_form(
-                texto(a, "prestador")?,
-                texto(a, "tomador")?,
-            )?)
+            let prestador = texto(a, "prestador")?;
+            let tomador = texto(a, "tomador")?;
+            if let Some((form, revisao)) = cadastro::tomador_versionado(prestador, tomador)? {
+                let mut dados = js(form)?;
+                dados["revisao"] = json!(revisao);
+                return Ok(dados);
+            }
+            js(cadastro::get_tomador_form(prestador, tomador)?)
         })(),
         "cadastro.save_tomador_form" => (|| {
             let f: TomadorForm = form(a, "form")?;
+            if let Some(revisao) = a.get("revisao") {
+                let revisao = match revisao {
+                    Value::Null => None,
+                    Value::String(s) => Some(s.as_str()),
+                    _ => return Err(Erro::valor("Revisão do cadastro inválida.")),
+                };
+                let grupo = a.get("grupo").and_then(Value::as_str);
+                if grupo.is_some() {
+                    crate::permissoes::exigir("clientes.grupos")?;
+                }
+                return js(cadastro::salvar_dados_tomador(
+                    texto(a, "prestador")?, &f, opcional(a, "anterior"), revisao, grupo,
+                )?);
+            }
             js(cadastro::save_tomador_form(texto(a, "prestador")?, &f)?)
         })(),
         "cadastro.tomador_validate" => (|| {
@@ -424,6 +448,13 @@ pub fn executar(metodo: &str, a: &Value) -> Option<Res<Value>> {
                 texto(a, "prestador")?,
                 texto(a, "ambiente")?,
                 inteiro(a, "proximo")?,
+            )?;
+            Ok(Value::Null)
+        })(),
+        "cadastro.salvar_numeracao" => (|| {
+            cadastro::salvar_numeracao(
+                texto(a, "prestador")?, texto(a, "ambiente")?, texto(a, "serie")?,
+                inteiro(a, "proximo")?, inteiro(a, "proximo_visto")?,
             )?;
             Ok(Value::Null)
         })(),

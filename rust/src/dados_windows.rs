@@ -146,6 +146,7 @@ pub(crate) fn metodo_local(metodo: &str) -> bool {
                 | "cofre.limpar_temporarios"
                 | "ajuda.info"
                 | "registro.situacao"
+                | "registro.nivel"
                 | "emissao.aquecer"
                 | "usuarios.validar_senha"
                 | "usuarios.validar_credenciais_novas"
@@ -377,17 +378,30 @@ fn resposta(pedido: Pedido, avisar: despacho::Avisar) -> Value {
     if metodo == "dados.autorizar_atualizacao" {
         let alvo = pedido.args["metodo"].as_str().unwrap_or_default();
         return despacho::envelope(despacho::com_acesso(metodo, || match alvo {
-            "atualizacao.baixar" | "atualizacao.instalar" => {
+            "atualizacao.baixar" | "atualizacao.instalar" | "atualizacao.pelo_instalador" => {
                 permissoes::checar_metodo(alvo, &pedido.args)?;
                 Ok(Value::Null)
             }
             _ => Err(crate::erro::Erro::valor("Operação de atualização inválida.")),
         }));
     }
+    // Modo cliente: as preferências desta instalação, sem sessão local (quem entrou foi no
+    // servidor). Ficam na pasta database, fora do banco.
+    if pedido.args["_cliente_local"] == true && crate::preferencias_locais::metodo_de_preferencia(metodo) {
+        return crate::preferencias_locais::no_cliente(|| {
+            despacho::envelope(
+                crate::despacho_diversos::executar(metodo, &pedido.args, avisar)
+                    .unwrap_or_else(|| Err(crate::erro::Erro::valor("Preferência desconhecida."))),
+            )
+        });
+    }
     if metodo_local(metodo)
         || matches!(
             metodo,
-            "nucleo.definir_raiz" | "atualizacao.baixar" | "atualizacao.instalar"
+            "nucleo.definir_raiz"
+                | "atualizacao.baixar"
+                | "atualizacao.instalar"
+                | "atualizacao.pelo_instalador"
         )
     {
         return json!({"erro":{"tipo":"ValueError","msg":"Operação indisponível no serviço de dados."}});
@@ -399,6 +413,7 @@ fn resposta(pedido: Pedido, avisar: despacho::Avisar) -> Value {
                 | "banco.destrancado"
                 | "banco.trancar"
                 | "banco.get_meta"
+                | "preferencias.ler"
                 | "chaves.arquivo_integro"
                 | "chaves.criar_banco"
                 | "chaves.desfazer_criacao"
@@ -453,8 +468,12 @@ fn atender(mut canal: File, estado: &Mutex<Clientes>) -> io::Result<()> {
     canal.read_exact(&mut corpo)?;
     let pedido: Pedido = serde_json::from_slice(&corpo)?;
     let exclusiva = requer_exclusividade(&pedido.metodo);
+    // Instalar fecha o programa: só com uma janela do Baiacu aberta.
     let instalar = pedido.metodo == "dados.autorizar_atualizacao"
-        && pedido.args["metodo"] == "atualizacao.instalar";
+        && matches!(
+            pedido.args["metodo"].as_str(),
+            Some("atualizacao.instalar" | "atualizacao.pelo_instalador")
+        );
     let cliente = {
         let mut clientes = estado
             .lock()

@@ -50,7 +50,12 @@ pub fn programa() -> PathBuf {
         return pasta.clone();
     }
     let exe = std::env::current_exe().unwrap_or_default();
-    if exe.file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case("Baiacu NFS-e.exe")) {
+    if exe.file_name().is_some_and(|n| {
+        let n = n.to_string_lossy();
+        n.eq_ignore_ascii_case("Baiacu NFS-e.exe")
+            || n.eq_ignore_ascii_case("baiacu_servico.exe")
+            || n == "baiacu-servidor" && exe.parent().is_some_and(|p| p.join("configs").is_dir())
+    }) {
         exe.parent().unwrap_or(Path::new(".")).to_path_buf()
     } else { raiz() }
 }

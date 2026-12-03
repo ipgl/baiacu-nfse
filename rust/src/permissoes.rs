@@ -19,7 +19,7 @@ const TROCAR_MESTRA: &str = "config.senha_mestra";
 const DURACAO: Duration = Duration::from_secs(300);
 static SESSAO: PorCliente<Option<Sessao>> = PorCliente::novo();
 
-#[cfg(windows)]
+#[cfg(any(windows, feature = "servidor"))]
 pub(crate) fn esquecer_cliente(pid: u32) {
     SESSAO.esquecer(pid);
 }
@@ -88,6 +88,10 @@ pub fn limpar_autorizacoes() {
 
 fn usuario_atual(u: &usuarios::Usuario) -> Res<usuarios::Usuario> {
     let atual = usuarios::por_id(u.id)?;
+    conferir_usuario_atual(u, atual)
+}
+
+fn conferir_usuario_atual(u: &usuarios::Usuario, atual: usuarios::Usuario) -> Res<usuarios::Usuario> {
     if atual.login == u.login && atual.ativo {
         Ok(atual)
     } else {
@@ -103,14 +107,63 @@ fn sessao_ativa(sessao: &Option<Sessao>) -> Res<&Sessao> {
 
 pub(crate) fn exigir_prestador_da_sessao(prestador: &str) -> Res<()> {
     let operador = operador_atual()?;
+    exigir_prestador(&operador, prestador)
+}
+
+fn exigir_prestador(operador: &usuarios::Usuario, prestador: &str) -> Res<()> {
     let documento = crate::cofre::so_doc(prestador);
     if documento.is_empty() {
         return Err(Erro::valor("Selecione um prestador."));
     }
     if !operador.is_master()
-        && !usuarios::prestadores_permitidos(&operador)?.iter().any(|p| p == &documento)
+        && !usuarios::prestadores_permitidos(operador)?.iter().any(|p| p == &documento)
     {
         return Err(Erro::valor("Este prestador não está liberado para o seu usuário."));
+    }
+    Ok(())
+}
+
+/// A API remota não aceita elevação temporária por senha de outro operador.
+#[cfg(feature = "servidor")]
+pub(crate) fn autorizar_tomador_remoto(prestador: &str, escrita: Option<&str>) -> Res<()> {
+    autorizar_tomador_remoto_em(&banco::conn()?, prestador, escrita)
+}
+
+#[cfg(feature = "servidor")]
+pub(crate) fn autorizar_tomador_remoto_em(
+    con: &rusqlite::Connection,
+    prestador: &str,
+    escrita: Option<&str>,
+) -> Res<()> {
+    let esperado = operador_da_sessao()?;
+    let operador = conferir_usuario_atual(&esperado, usuarios::por_id_em(con, esperado.id)?)?;
+    if prestador.is_empty() {
+        return Err(Erro::valor("Selecione um prestador."));
+    }
+    if operador.is_master() {
+        return Ok(());
+    }
+    let vinculado: bool = con.query_row(
+        "SELECT EXISTS(SELECT 1 FROM usuario_prestadores WHERE usuario_id = ?1 AND prestador = ?2)",
+        rusqlite::params![operador.id, prestador],
+        |r| r.get(0),
+    )?;
+    if !vinculado {
+        return Err(Erro::valor("Este prestador não está liberado para o seu usuário."));
+    }
+    let niveis = interpretar_niveis(&banco::get_meta_em(con, META)?)?;
+    verificar_niveis_tomador(operador.nivel, &niveis, escrita)
+}
+
+#[cfg(feature = "servidor")]
+pub(crate) fn verificar_niveis_tomador(
+    nivel_operador: i64, niveis: &BTreeMap<String, i64>, escrita: Option<&str>,
+) -> Res<()> {
+    for regra in std::iter::once("clientes.consultar").chain(escrita) {
+        let nivel = efetivo(regra, niveis)?;
+        if nivel_operador < nivel {
+            return Err(Erro::novo("PermissaoNegada", format!("Esta ação exige nível {nivel} ou superior.")));
+        }
     }
     Ok(())
 }
@@ -120,11 +173,12 @@ pub(crate) fn operador_id() -> Option<i64> {
 }
 
 pub(crate) fn operador_atual() -> Res<usuarios::Usuario> {
-    let operador = {
-        let s = sessao()?;
-        sessao_ativa(&s)?.operador.clone()
-    };
-    usuario_atual(&operador)
+    usuario_atual(&operador_da_sessao()?)
+}
+
+pub(crate) fn operador_da_sessao() -> Res<usuarios::Usuario> {
+    let s = sessao()?;
+    Ok(sessao_ativa(&s)?.operador.clone())
 }
 
 pub(crate) fn exigir_conta_propria(id: i64) -> Res<()> {
@@ -226,14 +280,17 @@ pub fn validar(v: &Value) -> Res<BTreeMap<String, i64>> {
     Ok(result)
 }
 pub fn niveis() -> Res<BTreeMap<String, i64>> {
-    let raw = banco::get_meta(META)?;
+    interpretar_niveis(&banco::get_meta(META)?)
+}
+
+pub(crate) fn interpretar_niveis(raw: &str) -> Res<BTreeMap<String, i64>> {
     if raw.is_empty() {
         return Ok(catalogo()
             .iter()
             .map(|r| (r.id.clone(), r.padrao))
             .collect());
     }
-    let value: Value = serde_json::from_str(&raw)?;
+    let value: Value = serde_json::from_str(raw)?;
     if value["formato"] != "baiacu-permissoes" || value["versao"] != 1 {
         return Err(Erro::valor("Perfil de permissões incompatível."));
     }
@@ -487,6 +544,23 @@ pub fn checar_metodo(method: &str, args: &Value) -> Res<()> {
     let origem = args["origem"].as_str().unwrap_or("");
     let regra = match (method, origem) {
         ("usuarios.criar", _) if args.get("criado_por").is_none_or(Value::is_null) => return Ok(()),
+        // Preferências desta instalação no modo normal (no modo cliente, a chamada nem passa
+        // por aqui: o servidor libera o controle antes).
+        ("preferencias.gravar", _) => {
+            let chave = args["chave"].as_str().unwrap_or_default();
+            // A animação do login de cada usuário: só ele mesmo escolhe a dele.
+            if let Some(id) = crate::preferencias_locais::usuario_da_animacao(chave) {
+                return exigir_conta_propria(id);
+            }
+            match crate::preferencias_locais::permissao_para_gravar(chave) {
+                Some(regra) => regra,
+                None => {
+                    return Err(Erro::valor(
+                        "Esta preferência não pode ser alterada diretamente.",
+                    ));
+                }
+            }
+        }
         ("banco.set_meta", _) => match args["chave"].as_str() {
             Some("ui.pdf_nativo") => "config.pdf",
             Some("ui.animacao_login") => "config.personalizacao",
@@ -498,6 +572,9 @@ pub fn checar_metodo(method: &str, args: &Value) -> Res<()> {
             }
         },
         ("cadastro.save_tomador_form", _) => {
+            if let Some(revisao) = args.get("revisao") {
+                return exigir(if revisao.is_null() { "clientes.adicionar" } else { "clientes.editar" });
+            }
             let prest = crate::despacho::texto(args, "prestador")?;
             let doc = crate::despacho::texto(&args["form"], "documento")?;
             if crate::cadastro::tomador_cadastrado(prest, doc)? {

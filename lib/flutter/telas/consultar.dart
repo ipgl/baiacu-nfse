@@ -507,6 +507,7 @@ class ConsultarState extends State<TelaConsultar>
 
   /// Confirma e cancela um envio pendente (já autorizado por senha nível 2).
   void _cancelarPendente(Map<String, dynamic> p) {
+    final prestador = app.prestador;
     final nome = _ou(p['tomador_nome'], _ou(p['tomador'], ''));
     app.mostrarDialogo(
       Dialogo(
@@ -524,10 +525,8 @@ class ConsultarState extends State<TelaConsultar>
               idLayout: 'TamanhosConsultar.rotuloCancelarOEnvioDaDPSNoPN',
             ),
             Tx(
-              'Se o número ainda for o último reservado, ele é liberado e a próxima '
-              'emissão o reutiliza; senão ele fica como lacuna (permitido na NFS-e '
-              'Nacional — não existe inutilização de DPS). Uma cópia da DPS fica '
-              'guardada no banco de dados, para auditoria.',
+              'O Baiacu consulta a SEFIN antes de retirar a DPS da fila. '
+              'A DPS assinada e seu número ficam guardados para auditoria.',
               tam: Letra.apoio,
               cor: Colors.grey.shade700,
               largura: TamanhosConsultar
@@ -557,34 +556,8 @@ class ConsultarState extends State<TelaConsultar>
             cor: Colors.white,
             fundo: Colors.red.shade700,
             aoClicar: () {
-              Map<String, dynamic> info;
-              try {
-                info = jaMapa('emissao.cancelar_pendente', {
-                  'prestador': app.prestador,
-                  'p': p,
-                });
-              } catch (e) {
-                app.toast('$e', erro: true);
-                return;
-              }
               app.fecharDialogo();
-              registrar(
-                'Envio pendente CANCELADO: nDPS=${p['n_dps']} série=${p['serie']} '
-                'reaproveitado=${info['reaproveitado']} prestador=${app.prestador}',
-              );
-              if (info['reaproveitado'] == true) {
-                app.toast(
-                  'Envio cancelado. O número ${p['n_dps']} era o último reservado e foi '
-                  'LIBERADO — a próxima emissão o reutiliza.',
-                );
-              } else {
-                app.toast(
-                  'Envio cancelado. O número ${p['n_dps']} fica como LACUNA na numeração '
-                  '(a NFS-e Nacional não tem inutilização de DPS; pulos são permitidos).',
-                );
-              }
-              _refazerAvisoFila();
-              carregarPagina();
+              if (app.prestador == prestador) _tratarEnvioPendente(p);
             },
             largura: TamanhosConsultar.botaoCancelarEnvio.largura,
             altura: TamanhosConsultar.botaoCancelarEnvio.altura,
@@ -594,6 +567,93 @@ class ConsultarState extends State<TelaConsultar>
         idLayout: 'Janela.consultar.Dialogo.2',
       ),
     );
+  }
+
+  void _confirmarCancelamentoSemConsulta(Map<String, dynamic> p, String motivo) {
+    final prestador = app.prestador;
+    late final Dialogo d;
+    d = Dialogo(
+      titulo: (_) => textoTitulo('Cancelar sem confirmação da SEFIN?'),
+      largura: 520,
+      conteudo: (_) => col([
+        Tx(motivo, idLayout: 'Consultar.cancelarSemConsulta.motivo'),
+        Tx(
+          'A DPS nº ${p['n_dps']} pode já ter gerado uma nota. Ao cancelar, ela sai da fila. '
+          'Use Conferir status no histórico quando a SEFIN voltar a responder.',
+          idLayout: 'Consultar.cancelarSemConsulta.aviso',
+        ),
+      ], idLayout: 'Grupo.consultar.cancelarSemConsulta'),
+      acoes: (_) => [
+        Botao.texto(
+          'Voltar',
+          idLayout: 'Consultar.cancelarSemConsulta.voltar',
+          aoClicar: () => app.fecharEsta(d),
+        ),
+        Botao(
+          'Cancelar mesmo assim',
+          idLayout: 'Consultar.cancelarSemConsulta.confirmar',
+          aoClicar: () {
+            app.fecharEsta(d);
+            if (app.prestador == prestador) {
+              _tratarEnvioPendente(p, forcar: true);
+            }
+          },
+        ),
+      ],
+      idLayout: 'Janela.consultar.cancelarSemConsulta',
+    );
+    app.mostrarDialogo(d);
+  }
+
+  void _tratarEnvioPendente(
+    Map<String, dynamic> p, {
+    bool forcar = false,
+    bool conferir = false,
+  }) {
+    final prestador = app.prestador;
+    app.emSegundoPlano(() async {
+      try {
+        final info = await chamar<Map>(
+          conferir ? 'emissao.conferir_status_cancelado' : 'emissao.cancelar_pendente',
+          {
+            'prestador': prestador,
+            if (conferir) 'id': p['id'] else 'p': p,
+            if (forcar) 'forcar': true,
+          },
+        );
+        if (!mounted || app.prestador != prestador) return;
+        switch (info['situacao']) {
+          case 'consulta_inconclusiva':
+            if (app.navAtual == 2) {
+              _confirmarCancelamentoSemConsulta(p, '${info['motivo']}');
+            }
+            return;
+          case 'aprovada':
+            app.toast('A SEFIN já autorizou a NFS-e da DPS nº ${p['n_dps']}. A nota foi recuperada.');
+            app.notasMudaram();
+          case 'aprovada_sem_xml':
+            app.toast(
+              'A SEFIN retornou a chave da DPS nº ${p['n_dps']}. '
+              'O XML ainda precisa ser recuperado. ${info['motivo']}',
+              erro: true,
+            );
+          case 'cancelada_conferir':
+            app.toast('Envio cancelado. A opção Conferir status está disponível no histórico.');
+          case 'cancelada':
+            app.toast(conferir
+                ? 'A SEFIN confirmou que a DPS ficou sem nota. O envio permanece cancelado.'
+                : 'Envio cancelado. A DPS assinada foi arquivada.');
+          default:
+            app.toast('Esta DPS já saiu da fila de envio.');
+        }
+      } catch (e) {
+        app.toast('$e', erro: true);
+      }
+      _refazerAvisoFila();
+      if (mounted && app.prestador == prestador && app.navAtual == 2) {
+        carregarPagina();
+      }
+    });
   }
 
   /// Salva uma cópia da DPS assinada (pendente) num local escolhido pelo usuário.
@@ -981,7 +1041,7 @@ class ConsultarState extends State<TelaConsultar>
     final opcoes = _opcoesDaConsulta();
     final porPagina = _porPagina;
     var paginaAtual = _pagina;
-    final (toms, ini, fim, _, _) = filtro();
+    final (toms, ini, fim, termo, ambiente) = filtro();
     bool atual() =>
         mounted &&
         app.viva &&
@@ -997,43 +1057,84 @@ class ConsultarState extends State<TelaConsultar>
       _redesenhar();
       return;
     }
-    Future<List> pagina(int offset) => chamar<List>(
-      'consulta.page_nfse_index',
-      {...opcoes, 'limit': porPagina, 'offset': offset},
-    );
+    // Da 2ª página em diante vem junto a última nota da página anterior (que não aparece): é
+    // ela que diz onde a página começa, para os envios cancelados entrarem no lugar certo.
+    Future<(int, Map?, List)> pagina(int numero) async {
+      final antes = numero > 0 ? 1 : 0;
+      final r = await chamar<List>('consulta.page_nfse_index', {
+        ...opcoes,
+        'limit': porPagina + antes,
+        'offset': numero * porPagina - antes,
+      });
+      final linhas = r[1] as List;
+      final anterior = antes == 1 && linhas.isNotEmpty ? linhas.first as Map : null;
+      return (
+        (r[0] as num).toInt(),
+        anterior,
+        anterior == null ? linhas : linhas.sublist(1),
+      );
+    }
+
     try {
-      var r = await pagina(paginaAtual * porPagina);
+      var (total, anterior, linhas) = await pagina(paginaAtual);
       if (!atual()) return;
-      final total = (r[0] as num).toInt();
       final paginas = math.max(1, (total / porPagina).ceil());
       final nova = paginaAtual.clamp(0, paginas - 1);
       if (nova != paginaAtual) {
         paginaAtual = nova;
-        r = await pagina(paginaAtual * porPagina);
+        (total, anterior, linhas) = await pagina(paginaAtual);
         if (!atual()) return;
       }
       final auxiliares = await Future.wait([
-        if (paginaAtual == 0)
-          chamar<List>('emissao.list_pendentes', {'prestador': prest})
-        else
-          Future<List>.value([]),
+        chamar<List>('emissao.list_pendentes', {
+          'prestador': prest,
+          'incluir_canceladas': true,
+          'ini': dataIso(ini),
+          'fim': dataIso(fim),
+          'ambiente': ambiente ?? '',
+        }),
         chamar<List>('emissao.subst_pairs', {'prestador': prest}),
       ]);
       if (!atual()) return;
+      final envios = auxiliares[0].cast<Map>();
+      // No topo, só o que pede ação: os envios pendentes e os cancelados que falta conferir.
       final pend = [
-        for (final v in auxiliares[0].take(_maxLinhas))
-          Map<String, dynamic>.from(v as Map),
+        if (paginaAtual == 0)
+          for (final v in envios.where((v) => v['situacao_envio'] == null).take(_maxLinhas))
+            Map<String, dynamic>.from(v),
       ];
+      final busca = termosBusca(termo);
+      final buscaJunta = busca.join();
+      final canceladas = [
+        for (final v in envios)
+          if (v['situacao_envio'] != null &&
+              (toms == null || toms.contains(v['tomador'])) &&
+              TextoDeBusca(
+                '${v['n_dps']} ${v['tomador_nome']} ${v['tomador']}',
+              ).casa(buscaJunta, busca))
+            Map<String, dynamic>.from(v)..['_envio'] = true,
+      ];
+      final conferir = [
+        if (paginaAtual == 0)
+          ...canceladas.where((v) => v['situacao_envio'] == 'cancelada_conferir'),
+      ];
+      // Os envios cancelados de vez são histórico: entram entre as notas, na ordem da tabela.
+      final notas = juntarEnviosCancelados(
+        [for (final x in linhas) Map<String, dynamic>.from(x as Map)],
+        canceladas.where((v) => v['situacao_envio'] == 'cancelada').toList(),
+        anterior: anterior,
+        primeira: paginaAtual == 0,
+        ultima: paginaAtual >= paginas - 1,
+        ordem: _ordem ?? (4, false),
+        basePeriodo: _ddBasePeriodo.valor ?? '',
+      );
       _pagina = paginaAtual;
       _total = total;
       _pares = {
         for (final par in auxiliares[1]) par[0] as String: par[1] as String,
       };
-      _pendentes = pend;
-      _notas = [
-        for (final x in (r[1] as List).take(_maxLinhas - pend.length))
-          Map<String, dynamic>.from(x as Map),
-      ];
+      _pendentes = [...pend, ...conferir.take(porPagina)];
+      _notas = notas.take(_maxLinhas - pend.length).toList();
       _carregadoPrest = prest;
       _refazerAvisoFila();
       final faixa = (ini != null || fim != null)
@@ -2014,12 +2115,15 @@ class ConsultarState extends State<TelaConsultar>
     child: lin(
       [
         Icon(icone, size: 18, color: cor),
-        Tx(
-          rotulo,
-          cor: cor,
-          largura: TamanhosConsultar.rotuloRotulo.largura,
-          altura: TamanhosConsultar.rotuloRotulo.altura,
-          idLayout: 'TamanhosConsultar.rotuloRotulo:$rotulo',
+        Flexible(
+          child: Tx(
+            rotulo,
+            cor: cor,
+            linhas: 2,
+            largura: TamanhosConsultar.rotuloRotulo.largura,
+            altura: TamanhosConsultar.rotuloRotulo.altura,
+            idLayout: 'TamanhosConsultar.rotuloRotulo:$rotulo',
+          ),
         ),
       ],
       justa: true,
@@ -2098,18 +2202,22 @@ class ConsultarState extends State<TelaConsultar>
     // chave preenchida: a SEFIN JÁ aceitou esta nota — o reenvio só conclui o download.
     final aceita = s('chave').trim().isNotEmpty;
     final substituicao = s('subst_chave').isNotEmpty;
+    final situacao = s('situacao_envio');
+    final cancelada = situacao.isNotEmpty;
+    final conferir = situacao == 'cancelada_conferir';
+    final prestador = app.prestador;
     return DataRow(
       // A chave é da POSIÇÃO, não do registro: trocar de página, filtrar ou ordenar atualiza
       // as linhas que já estão montadas em vez de desmontar todas e montar outras.
       key: chave,
-      color: hoverPendente, // linha inteira laranja (+ hover mais forte)
+      color: cancelada ? null : hoverPendente,
       // Sempre "interativa" (é o que dá o realce do mouse): com uma janela aberta por cima o
       // mouse não chega aqui, e manter a linha com a MESMA estrutura evita desmontar e montar
       // de novo todas as células a cada janela que abre ou fecha.
       onSelectChanged: (_) {},
       // O conteúdo da linha fica montado enquanto a lista lida for a mesma.
       cells: _celulasPendentes.da(
-        [_pendentes],
+        [_pendentes, _notas],
         p,
         () => [
           DataCell(
@@ -2130,8 +2238,12 @@ class ConsultarState extends State<TelaConsultar>
           DataCell(
             _celula(
               6,
-              aceita ? 'ACEITA — falta o XML' : 'PENDENTE',
-              cor: Colors.orange.shade800,
+              aceita
+                  ? 'APROVADA — falta o XML'
+                  : cancelada
+                  ? 'ENVIO CANCELADO'
+                  : 'PENDENTE',
+              cor: cancelada && !aceita ? Colors.grey.shade700 : Colors.orange.shade800,
               propria: aceita
                   ? 'NFS-e já autorizada pela SEFIN (chave ${s('chave')})'
                   : null,
@@ -2145,24 +2257,25 @@ class ConsultarState extends State<TelaConsultar>
               alinhar: Alignment.centerLeft,
               child: lin(
                 [
-                  BotaoIcone(
-                    Icons.send,
-                    cor: Colors.orange.shade800,
-                    dica: aceita
-                        ? 'Concluir download (nota já aceita)'
-                        : substituicao
-                        ? 'Conferir na SEFIN e reenviar se a DPS não for localizada'
-                        : 'Reenviar agora',
-                    aoClicar: () => _reenviarUm(p),
-                    largura: TamanhosConsultar
-                        .botaoAceitaConcluirDownloadNotaJaAceitaReenviarAgora
-                        .largura,
-                    altura: TamanhosConsultar
-                        .botaoAceitaConcluirDownloadNotaJaAceitaReenviarAgora
-                        .altura,
-                    idLayout:
-                        'TamanhosConsultar.botaoAceitaConcluirDownloadNotaJaAceitaReenviarAgora',
-                  ),
+                  if (!cancelada)
+                    BotaoIcone(
+                      Icons.send,
+                      cor: Colors.orange.shade800,
+                      dica: aceita
+                          ? 'Concluir download (nota já aceita)'
+                          : substituicao
+                          ? 'Conferir na SEFIN e reenviar se a DPS não for localizada'
+                          : 'Reenviar agora',
+                      aoClicar: () => _reenviarUm(p),
+                      largura: TamanhosConsultar
+                          .botaoAceitaConcluirDownloadNotaJaAceitaReenviarAgora
+                          .largura,
+                      altura: TamanhosConsultar
+                          .botaoAceitaConcluirDownloadNotaJaAceitaReenviarAgora
+                          .altura,
+                      idLayout:
+                          'TamanhosConsultar.botaoAceitaConcluirDownloadNotaJaAceitaReenviarAgora',
+                    ),
                   BotaoIcone(
                     Icons.download_for_offline,
                     dica: 'Baixar DPS (XML assinado)',
@@ -2172,8 +2285,23 @@ class ConsultarState extends State<TelaConsultar>
                     altura: TamanhosConsultar.botaoBaixarDPSXMLAssinado.altura,
                     idLayout: 'TamanhosConsultar.botaoBaixarDPSXMLAssinado',
                   ),
-                  // A DPS da substituição fica na fila enquanto ainda pode ter sido aceita.
-                  if (!aceita && !substituicao)
+                  if (conferir)
+                    _menuMais([
+                      _item(
+                        'Conferir status',
+                        Icons.fact_check_outlined,
+                        Colors.indigo,
+                        () => app.exigirPermissao(
+                          'consultar.cancelar_pendente',
+                          () {
+                            if (app.prestador == prestador) {
+                              _tratarEnvioPendente(p, conferir: true);
+                            }
+                          },
+                        ),
+                      ),
+                    ])
+                  else if (!aceita && !cancelada)
                     _menuMais([
                       _item(
                         'Cancelar envio (tira da fila)',
@@ -2181,7 +2309,9 @@ class ConsultarState extends State<TelaConsultar>
                         Colors.red.shade700,
                         () => app.exigirPermissao(
                           'consultar.cancelar_pendente',
-                          () => _cancelarPendente(p),
+                          () {
+                            if (app.prestador == prestador) _cancelarPendente(p);
+                          },
                           titulo: 'Cancelar envio pendente nº ${s('n_dps')}',
                         ),
                       ),
@@ -2444,14 +2574,18 @@ class ConsultarState extends State<TelaConsultar>
       ],
       rows: [
         for (var i = primeira; i <= ultima; i++)
-          i < pendentes
-              ? _linhaPendente(_pendentes[i], chave(i))
-              : _linhaNota(
-                  _notas[i - pendentes],
-                  cores[i - pendentes],
-                  emailCfg,
-                  chave(i),
-                ),
+          if (i < pendentes)
+            _linhaPendente(_pendentes[i], chave(i))
+          // Envio cancelado no meio das notas, na ordem da tabela.
+          else if (_notas[i - pendentes]['_envio'] == true)
+            _linhaPendente(_notas[i - pendentes], chave(i))
+          else
+            _linhaNota(
+              _notas[i - pendentes],
+              cores[i - pendentes],
+              emailCfg,
+              chave(i),
+            ),
       ],
     );
   }
@@ -2691,4 +2825,83 @@ void abrirDanfse(App app, String chave, {String rotulo = ''}) {
     }
     abrirCaminho(app, pdf);
   });
+}
+
+// ---- envios cancelados entre as notas ------------------------------------------------------ //
+/// Junta às [notas] de uma página da Consulta os [envios] cancelados que caem nela, na ordem
+/// que o núcleo usa para as notas ([ordem]: coluna da tabela e se é crescente; [basePeriodo]:
+/// a data da coluna de datas). A página vai da nota [anterior] (a última da página de antes)
+/// até a última nota dela; a [primeira] página começa no início e a [ultima] vai até o fim. Os
+/// envios levam `_envio: true`.
+List<Map<String, dynamic>> juntarEnviosCancelados(
+  List<Map<String, dynamic>> notas,
+  List<Map<String, dynamic>> envios, {
+  required Map? anterior,
+  required bool primeira,
+  required bool ultima,
+  required (int, bool) ordem,
+  required String basePeriodo,
+}) {
+  if (envios.isEmpty) return notas;
+  bool depois(Map a, Map b) => _depoisNaOrdem(a, b, ordem, basePeriodo);
+  final ultimaNota = notas.lastOrNull;
+  final daPagina = [
+    for (final e in envios)
+      if ((primeira || anterior == null || depois(e, anterior)) &&
+          (ultima || ultimaNota == null || !depois(e, ultimaNota)))
+        e,
+  ]..sort((a, b) => depois(a, b) ? 1 : (depois(b, a) ? -1 : 0));
+  if (daPagina.isEmpty) return notas;
+  final juntas = <Map<String, dynamic>>[];
+  var i = 0;
+  for (final nota in notas) {
+    while (i < daPagina.length && !depois(daPagina[i], nota)) {
+      juntas.add(daPagina[i++]);
+    }
+    juntas.add(nota);
+  }
+  juntas.addAll(daPagina.skip(i));
+  return juntas;
+}
+
+/// Na ordem da tabela, [a] vem depois de [b]. Envio cancelado e nota com o mesmo valor: o envio
+/// vem depois. Valor ausente fica antes de todos (como no banco).
+bool _depoisNaOrdem(Map a, Map b, (int, bool) ordem, String basePeriodo) {
+  final (coluna, crescente) = ordem;
+  final va = _valorDeOrdem(a, coluna, basePeriodo);
+  final vb = _valorDeOrdem(b, coluna, basePeriodo);
+  final c = va == null || vb == null
+      ? (va == null ? (vb == null ? 0 : -1) : 1)
+      : Comparable.compare(va, vb);
+  if (c != 0) return crescente ? c > 0 : c < 0;
+  return a['_envio'] == true && b['_envio'] != true;
+}
+
+/// Valor de [linha] (nota ou envio cancelado) na [coluna] da tabela.
+Comparable? _valorDeOrdem(Map linha, int coluna, String basePeriodo) {
+  final envio = linha['_envio'] == true;
+  String s(String k) => '${linha[k] ?? ''}';
+  num? n(String k) => num.tryParse(s(k).replaceAll(',', '.'));
+  String? texto(String v) => v.isEmpty ? null : v;
+  String ou(String a, String b) => a.trim().isEmpty ? b : a;
+  return switch (coluna) {
+    0 => envio ? null : n('nNFSe'),
+    1 => texto(ou(s('tomador_nome'), s('tomador')).toLowerCase()),
+    2 => texto(s('tomador').replaceAll(RegExp(r'\D'), '')),
+    3 => texto(s('grupo').toLowerCase()),
+    4 => texto(
+      envio
+          ? s('criado_em')
+          : switch (basePeriodo) {
+              'competencia' => s('dCompet'),
+              'movimento' => s('movimento'),
+              _ => s('dhProc'),
+            },
+    )?.padRight(19).substring(0, 19),
+    5 => texto(envio ? s('tp_amb') : ou(s('tpAmb'), s('ambGer'))),
+    6 => envio ? null : texto(s('cStat')),
+    7 => n(envio ? 'valor' : 'vServ'),
+    8 => envio ? null : n('vLiq'),
+    _ => null,
+  };
 }

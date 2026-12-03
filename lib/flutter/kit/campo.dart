@@ -12,6 +12,7 @@ import 'package:flutter/services.dart';
 
 import '../editor_layout.dart';
 import '../estilo.dart' show Medida;
+import '../trilha.dart';
 
 import 'flet.dart' show comDica, travado;
 import 'contorno_campo.dart';
@@ -155,6 +156,12 @@ class _CampoTextoState extends State<CampoTexto> {
     _tinhaFoco = f.hasFocus;
     if (widget.rotuloNaBorda != null) setState(() {});
     if (_tinhaFoco) {
+      if (mounted) {
+        Trilha.acao(
+          context,
+          'foco no campo "${widget.rotulo ?? widget.rotuloNaBorda ?? widget.dica ?? widget.idLayout ?? 'sem rótulo'}"',
+        );
+      }
       if (widget.selecionarAoFocar) {
         widget.controle.selection = TextSelection(
           baseOffset: 0,
@@ -305,9 +312,11 @@ class _CampoTextoState extends State<CampoTexto> {
         label: rotulo,
         labelStyle: PadraoControles.rotulo.copyWith(
           color: widget.estiloRotulo?.color,
+          fontSize: widget.estiloRotulo?.fontSize,
         ),
         floatingLabelStyle: PadraoControles.rotuloFlutuante.copyWith(
           color: widget.estiloRotulo?.color,
+          fontSize: widget.estiloRotulo?.fontSize,
         ),
         border: contorno,
         enabledBorder: contorno,
@@ -335,6 +344,11 @@ class _CampoTextoState extends State<CampoTexto> {
       ),
     );
     if (widget.senha) {
+      // Nem com o "olho" aberto a senha vai para o log: só que o campo existe.
+      campo = ForaDaTrilha(
+        resumo: '${widget.rotulo ?? 'Senha'}: oculto',
+        child: campo,
+      );
       campo = Stack(
         clipBehavior: Clip.none,
         children: [

@@ -65,6 +65,48 @@ impl Nivel {
 // ------------------------------------------------------------------------------------------- //
 // Configuração
 // ------------------------------------------------------------------------------------------- //
+/// Quanto o log grava.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum NivelLog {
+    /// Erros, avisos e os fatos do programa (emissões, consultas, envios, acessos, mudanças).
+    #[default]
+    Normal,
+    /// Também o diagnóstico detalhado (o tempo de cada pedido ao servidor, ao banco).
+    Debug,
+    /// O diagnóstico e a trilha da tela: cada clique e o que apareceu na tela.
+    DebugTrilha,
+}
+
+impl NivelLog {
+    pub fn chave(self) -> &'static str {
+        match self {
+            NivelLog::Normal => "normal",
+            NivelLog::Debug => "debug",
+            NivelLog::DebugTrilha => "debug_trilha",
+        }
+    }
+
+    pub fn de(chave: &str) -> Option<Self> {
+        match chave {
+            "normal" => Some(NivelLog::Normal),
+            "debug" => Some(NivelLog::Debug),
+            "debug_trilha" => Some(NivelLog::DebugTrilha),
+            _ => None,
+        }
+    }
+
+    fn rotulo(self) -> &'static str {
+        match self {
+            NivelLog::Normal => "Normal",
+            NivelLog::Debug => "Debug",
+            NivelLog::DebugTrilha => "Debug + trilha da tela",
+        }
+    }
+}
+
+pub const OPCOES_NIVEL: [NivelLog; 3] = [NivelLog::Normal, NivelLog::Debug, NivelLog::DebugTrilha];
+
 /// O que a tela Configurações › Avançado › Logs ajusta.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(default)]
@@ -75,6 +117,15 @@ pub struct ConfigLogs {
     pub dias: u32,
     /// Mascarar CPF, CNPJ e e-mail nas linhas gravadas.
     pub mascarar: bool,
+    /// Normal, debug ou debug com a trilha da tela. Um valor desconhecido no arquivo vale como
+    /// normal, sem derrubar o resto da configuração.
+    #[serde(deserialize_with = "nivel_tolerante")]
+    pub nivel: NivelLog,
+}
+
+fn nivel_tolerante<'de, D: serde::Deserializer<'de>>(d: D) -> Result<NivelLog, D::Error> {
+    let v = Value::deserialize(d)?;
+    Ok(v.as_str().and_then(NivelLog::de).unwrap_or_default())
 }
 
 impl Default for ConfigLogs {
@@ -83,8 +134,47 @@ impl Default for ConfigLogs {
             max_mb: 100,
             dias: 90,
             mascarar: true,
+            nivel: NivelLog::Normal,
         }
     }
+}
+
+/// O nível em vigor, à mão de quem registra muito (o diagnóstico do servidor pergunta a cada
+/// pedido): 0 = normal, 1 = debug, 2 = debug + trilha; 255 = ainda não lido do disco.
+static NIVEL_ATUAL: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(u8::MAX);
+
+fn guardar_nivel(n: NivelLog) {
+    let v = match n {
+        NivelLog::Normal => 0,
+        NivelLog::Debug => 1,
+        NivelLog::DebugTrilha => 2,
+    };
+    NIVEL_ATUAL.store(v, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// O nível do log em vigor.
+pub fn nivel() -> NivelLog {
+    match NIVEL_ATUAL.load(std::sync::atomic::Ordering::Relaxed) {
+        0 => NivelLog::Normal,
+        1 => NivelLog::Debug,
+        2 => NivelLog::DebugTrilha,
+        _ => config().nivel,
+    }
+}
+
+/// O diagnóstico detalhado (linhas DEBUG) está sendo gravado.
+pub fn debug_ativo() -> bool {
+    nivel() != NivelLog::Normal
+}
+
+/// A trilha da tela está sendo gravada.
+pub fn trilha_ativa() -> bool {
+    nivel() == NivelLog::DebugTrilha
+}
+
+/// Linhas da trilha da tela (o Baiacu e o painel do servidor).
+fn categoria_da_trilha(nome: &str) -> bool {
+    matches!(nome, "tela" | "painel.tela")
 }
 
 impl ConfigLogs {
@@ -125,22 +215,27 @@ pub fn config() -> ConfigLogs {
         return c.clone();
     }
     let c = ler_config_do_disco();
+    guardar_nivel(c.nivel);
     *CONFIG.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(c.clone());
     c
 }
 
-/// Grava a configuração e aplica na hora (a limpeza roda antes de responder).
-pub fn configurar(max_mb: u64, dias: u32, mascarar: bool) -> Res<Value> {
+/// Grava a configuração e aplica na hora (a limpeza roda antes de responder). Sem [nivel], o
+/// nível em vigor continua (quem chama sem ele é anterior à escolha do nível).
+pub fn configurar(max_mb: u64, dias: u32, mascarar: bool, nivel: Option<NivelLog>) -> Res<Value> {
     if !OPCOES_MB.contains(&max_mb) {
         return Err(Erro::valor("Tamanho máximo dos logs inválido."));
     }
     if !OPCOES_DIAS.contains(&dias) {
         return Err(Erro::valor("Prazo dos logs inválido."));
     }
+    let anterior = config().nivel;
+    let nivel = nivel.unwrap_or(anterior);
     let c = ConfigLogs {
         max_mb,
         dias,
         mascarar,
+        nivel,
     };
     let pasta = pasta_logs();
     fs::create_dir_all(&pasta)?;
@@ -148,16 +243,26 @@ pub fn configurar(max_mb: u64, dias: u32, mascarar: bool) -> Res<Value> {
     fs::write(&tmp, serde_json::to_vec_pretty(&c)?)?;
     fs::rename(&tmp, pasta.join(ARQUIVO_CONFIG))?;
     *CONFIG.write().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(c);
-    info(
+    guardar_nivel(nivel);
+    // A troca de nível vai sempre para o log, mesmo quando o novo grava menos.
+    registrar_sempre(
         "registro",
+        Nivel::Info,
         &format!(
-            "Logs configurados: até {max_mb} MB, prazo de {dias} dias, mascarar dados pessoais: {}.",
-            if mascarar { "sim" } else { "não" }
+            "Logs configurados: até {max_mb} MB, prazo de {dias} dias, mascarar dados pessoais: {}, nível: {}{}.",
+            if mascarar { "sim" } else { "não" },
+            nivel.rotulo(),
+            if nivel == anterior { String::new() } else { format!(" (era {})", anterior.rotulo()) },
         ),
     );
     let _ = fila().send(Msg::Limpar);
     sincronizar();
     Ok(situacao())
+}
+
+/// Só o nível, lido do disco (rápido: a tela pergunta ao entrar e de tempos em tempos).
+pub fn nivel_do_disco() -> Value {
+    json!(ler_config_do_disco().nivel.chave())
 }
 
 /// Configuração, opções e ocupação atual (para a tela). Lê sempre do disco: na instalação quem
@@ -172,6 +277,8 @@ pub fn situacao() -> Value {
         "max_mb": c.max_mb,
         "dias": c.dias,
         "mascarar": c.mascarar,
+        "nivel": c.nivel.chave(),
+        "opcoes_nivel": OPCOES_NIVEL.iter().map(|n| json!([n.chave(), n.rotulo()])).collect::<Vec<_>>(),
         "opcoes_mb": OPCOES_MB,
         "opcoes_dias": OPCOES_DIAS,
         "total_bytes": total,
@@ -226,7 +333,22 @@ pub fn mascarar(texto: &str) -> String {
 // ------------------------------------------------------------------------------------------- //
 // Arquivos e limpeza
 // ------------------------------------------------------------------------------------------- //
+static PASTA_DO_SERVIDOR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+/// O Baiacu NFS-e Server grava sempre em `ProgramData\Baiacu NFS-e Server\logs`, com ou
+/// sem o Baiacu instalado. Os logs nunca ficam dentro da pasta `database`.
+pub fn definir_pasta_logs_servidor(pasta: PathBuf) {
+    let _ = PASTA_DO_SERVIDOR.set(pasta);
+}
+
 pub fn pasta_logs() -> PathBuf {
+    if let Some(pasta) = PASTA_DO_SERVIDOR.get() {
+        return pasta.clone();
+    }
+    pasta_logs_dados()
+}
+
+pub(crate) fn pasta_logs_dados() -> PathBuf {
     let configurado = std::env::var("NFSE_LOG_DIR").unwrap_or_default();
     let configurado = configurado.trim();
     if !configurado.is_empty() {
@@ -243,8 +365,15 @@ pub struct ArquivoLog {
     pub modificado: SystemTime,
 }
 
-/// Os arquivos que o programa escreve na pasta de logs: nfse_AAAAMMDD.log[.N] e os históricos
-/// de emissão (emissoes/*_workflow.json). O resto da pasta não é tocado.
+/// Arquivo de diagnóstico da tela (`baiacu-debug-<pid>-<início>.log`, `cliente-debug-…`): um por
+/// abertura do programa, gravado só no nível debug (ver lib/flutter/diagnostico.dart).
+fn diagnostico_da_tela(nome: &str) -> bool {
+    nome.contains("-debug-") && nome.ends_with(".log")
+}
+
+/// Os arquivos que o programa escreve na pasta de logs: nfse_AAAAMMDD.log[.N], os históricos
+/// de emissão (emissoes/*_workflow.json) e os diagnósticos da tela (na pasta ou em
+/// diagnostico/). O resto da pasta não é tocado.
 pub fn arquivos_de_log(pasta: &Path) -> Vec<ArquivoLog> {
     fn ver(dir: &Path, aceita: fn(&str) -> bool, out: &mut Vec<ArquivoLog>) {
         let Ok(itens) = fs::read_dir(dir) else { return };
@@ -267,6 +396,8 @@ pub fn arquivos_de_log(pasta: &Path) -> Vec<ArquivoLog> {
         &mut out,
     );
     ver(&pasta.join("emissoes"), |n| n.ends_with("_workflow.json"), &mut out);
+    ver(pasta, diagnostico_da_tela, &mut out);
+    ver(&pasta.join("diagnostico"), diagnostico_da_tela, &mut out);
     out
 }
 
@@ -503,8 +634,44 @@ fn enviar(f: &SyncSender<Msg>, nome: &str, nivel: Nivel, msg: &str) {
 }
 
 /// Registra uma linha. `nome` sem o prefixo: "gui", "cofre", "registro"...
+///
+/// O nível do log decide o que entra: no normal, as linhas DEBUG ficam fora; a trilha da tela
+/// (categorias "tela" e "painel.tela") só entra no nível com trilha.
 pub fn registrar(nome: &str, nivel: Nivel, msg: &str) {
+    if !entra_no_log(nome, nivel) {
+        return;
+    }
+    registrar_sempre(nome, nivel, msg);
+}
+
+/// O nível do log deixa esta linha entrar?
+pub fn entra_no_log(nome: &str, nivel: Nivel) -> bool {
+    if categoria_da_trilha(nome) {
+        return trilha_ativa();
+    }
+    nivel != Nivel::Debug || debug_ativo()
+}
+
+/// Registra sem olhar o nível (a própria troca de nível, por exemplo).
+fn registrar_sempre(nome: &str, nivel: Nivel, msg: &str) {
     enviar(fila(), &format!("nfse.{nome}"), nivel, msg);
+}
+
+/// Diagnóstico de alta frequência. Um disco lento não paralisa a operação medida. Quem chama
+/// confere antes o nível do log (`servidor::debug`, que também aceita BAIACU_SERVER_DEBUG).
+#[cfg(feature = "servidor")]
+pub(crate) fn debug_sem_bloquear(nome: &str, msg: &str) {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static DESCARTADOS: AtomicU64 = AtomicU64::new(0);
+    let anteriores = DESCARTADOS.swap(0, Ordering::Relaxed);
+    let texto = formatar(
+        &format!("nfse.{nome}"),
+        Nivel::Debug,
+        &format!("{msg} logs_descartados={anteriores}"),
+    );
+    if fila().try_send(Msg::Linha { texto, console: false }).is_err() {
+        DESCARTADOS.fetch_add(anteriores + 1, Ordering::Relaxed);
+    }
 }
 
 pub fn info(nome: &str, msg: &str) {
@@ -670,10 +837,11 @@ fn resumo_sistema() -> String {
             std::env::consts::ARCH
         ),
         format!(
-            "Logs: até {} MB, prazo de {} dias, mascarar ao gravar: {}",
+            "Logs: até {} MB, prazo de {} dias, mascarar ao gravar: {}, nível: {}",
             c.max_mb,
             c.dias,
-            if c.mascarar { "sim" } else { "não" }
+            if c.mascarar { "sim" } else { "não" },
+            c.nivel.rotulo()
         ),
         String::new(),
     ]
@@ -707,6 +875,21 @@ mod testes {
     }
 
     #[test]
+    fn nivel_do_log_no_arquivo_de_configuracao() {
+        let ler = |t: &str| serde_json::from_str::<ConfigLogs>(t).unwrap();
+        // Arquivo de antes do nível: normal.
+        assert_eq!(ler(r#"{"max_mb":50,"dias":30,"mascarar":true}"#).nivel, NivelLog::Normal);
+        assert_eq!(ler(r#"{"nivel":"debug"}"#).nivel, NivelLog::Debug);
+        assert_eq!(ler(r#"{"nivel":"debug_trilha"}"#).nivel, NivelLog::DebugTrilha);
+        // Valor desconhecido não derruba o resto da configuração.
+        let c = ler(r#"{"max_mb":500,"nivel":"xyz"}"#);
+        assert_eq!((c.max_mb, c.nivel), (500, NivelLog::Normal));
+        for n in OPCOES_NIVEL {
+            assert_eq!(NivelLog::de(n.chave()), Some(n));
+        }
+    }
+
+    #[test]
     fn limpeza_por_prazo_e_por_tamanho() {
         let base = std::env::temp_dir().join(format!("baiacu_logs_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
@@ -724,17 +907,27 @@ mod testes {
                 .unwrap();
             p
         };
+        fs::create_dir_all(base.join("diagnostico")).unwrap();
         escrever("nfse_20250101.log", 10, 400);
         escrever("emissoes/20250101_000000_000000_workflow.json", 10, 400);
+        escrever("cliente-debug-123-1700000000000.log", 10, 400);
+        escrever("diagnostico/baiacu-debug-456-1700000000000.log", 10, 400);
+        let recente = escrever("diagnostico/baiacu-debug-789-1800000000000.log", 10, 1);
         escrever("outro.txt", 10, 400); // não é do programa: fica
+        escrever("diagnostico/anotacao.txt", 10, 400); // idem
         let c = ConfigLogs {
             max_mb: 20,
             dias: 30,
             mascarar: true,
+            nivel: NivelLog::Normal,
         };
         let feito = limpar_pasta(&base, &c, None, agora);
-        assert_eq!(feito.apagados, 2);
+        // O log, o histórico e os dois diagnósticos vencidos; o diagnóstico recente fica.
+        assert_eq!(feito.apagados, 4);
         assert!(base.join("outro.txt").is_file());
+        assert!(base.join("diagnostico/anotacao.txt").is_file());
+        assert!(recente.is_file());
+        fs::remove_file(&recente).unwrap();
 
         // Tamanho: 25 MB em três dias; o limite é 20 MB → o mais velho sai.
         let mb = 1_048_576;

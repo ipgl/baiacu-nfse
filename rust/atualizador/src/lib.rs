@@ -5,6 +5,7 @@ use ed25519_dalek::{Signature, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
@@ -12,6 +13,8 @@ use std::{
 };
 #[cfg(windows)]
 pub mod client;
+#[cfg(windows)]
+pub mod pasta;
 
 // ------------------------------------------------------------------------------------------- //
 // Erros do Windows em português claro
@@ -166,6 +169,89 @@ pub fn version(v: &str) -> Result<[u64; 4]> {
 }
 
 pub fn verify(envelope: &[u8], key: &str, expected: &str) -> Result<Manifest> {
+    let m = verify_signed(envelope, key)?;
+    if m.product != "baiacu-nfse-windows-x64"
+        || m.version != expected
+        || m.file != format!("Baiacu-NFS-e-{}-windows.zip", m.version)
+    {
+        return Err("Manifesto não corresponde a esta atualização".into());
+    }
+    Ok(m)
+}
+
+// ------------------------------------------------------------------------------------------- //
+// O arquivo de cada versão publicada (catálogo)
+// ------------------------------------------------------------------------------------------- //
+/// Produto do catálogo de uma versão. Um catálogo nunca vale como manifesto do pacote, e vice-versa.
+pub const PRODUCT_CATALOG: &str = "baiacu-nfse-release";
+
+/// Funções dos arquivos de uma versão, no catálogo.
+pub const FILE_UPDATE: &str = "atualizacao";
+pub const FILE_PORTABLE: &str = "portatil";
+pub const FILE_INSTALLER: &str = "instalador";
+pub const FILE_SERVER: &str = "servidor";
+
+/// Nome do catálogo publicado com cada versão: o único nome fixo de uma release nova. Os nomes
+/// dos outros arquivos vêm de dentro dele.
+pub fn catalog_name(version: &str) -> String {
+    format!("Baiacu-NFS-e-{version}-release.json")
+}
+
+/// Um arquivo da versão: nome do anexo, SHA-256 e tamanho.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct CatalogFile {
+    pub name: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub size: u64,
+}
+
+/// O que uma versão publicada traz, assinado com a chave das atualizações. Campos novos podem
+/// ser acrescentados no futuro: quem não os conhece os ignora.
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Catalog {
+    pub product: String,
+    pub version: String,
+    /// Arquivo de cada função (`atualizacao`, `portatil`, `instalador`, `servidor`).
+    pub files: BTreeMap<String, CatalogFile>,
+    /// Uma instalação cujo último instalador é anterior a esta versão só recebe esta versão pelo
+    /// instalador (com permissão de administrador).
+    pub installer_min: String,
+}
+
+impl Catalog {
+    pub fn file(&self, role: &str) -> Option<&CatalogFile> {
+        self.files.get(role)
+    }
+}
+
+/// Confere a assinatura do catálogo e que ele é da versão esperada, com nomes e impressões
+/// digitais válidos.
+pub fn verify_catalog(envelope: &[u8], key: &str, expected: &str) -> Result<Catalog> {
+    let c: Catalog = serde_json::from_slice(&signed_payload(envelope, key)?)?;
+    version(&c.version)?;
+    version(&c.installer_min)?;
+    let nome_valido = |n: &str| {
+        !n.is_empty()
+            && n.len() <= 200
+            && !n.contains(['/', '\\', ':'])
+            && !n.starts_with('.')
+    };
+    if c.product != PRODUCT_CATALOG
+        || c.version != expected
+        || c.files.values().any(|f| {
+            !nome_valido(&f.name)
+                || f.sha256.len() != 64
+                || !f.sha256.bytes().all(|b| b.is_ascii_hexdigit())
+        })
+    {
+        return Err("O arquivo da versão não corresponde a esta atualização".into());
+    }
+    Ok(c)
+}
+
+/// Confere a assinatura Ed25519 e devolve os bytes assinados.
+fn signed_payload(envelope: &[u8], key: &str) -> Result<Vec<u8>> {
     if envelope.len() > 16384 {
         return Err("Assinatura muito grande".into());
     }
@@ -176,14 +262,13 @@ pub fn verify(envelope: &[u8], key: &str, expected: &str) -> Result<Manifest> {
         .map_err(|_| "Chave pública inválida")?;
     let signature = Signature::from_slice(&STANDARD.decode(e.signature)?)?;
     VerifyingKey::from_bytes(&public)?.verify_strict(&payload, &signature)?;
-    let m: Manifest = serde_json::from_slice(&payload)?;
+    Ok(payload)
+}
+
+fn verify_signed(envelope: &[u8], key: &str) -> Result<Manifest> {
+    let m: Manifest = serde_json::from_slice(&signed_payload(envelope, key)?)?;
     version(&m.version)?;
-    if m.product != "baiacu-nfse-windows-x64"
-        || m.version != expected
-        || m.file != format!("Baiacu-NFS-e-{}-windows.zip", m.version)
-        || m.sha256.len() != 64
-        || !m.sha256.bytes().all(|b| b.is_ascii_hexdigit())
-    {
+    if m.sha256.len() != 64 || !m.sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
         return Err("Manifesto não corresponde a esta atualização".into());
     }
     Ok(m)

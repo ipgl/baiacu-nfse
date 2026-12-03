@@ -11,28 +11,38 @@ import 'dart:ffi';
 import 'dart:io';
 
 import 'package:ffi/ffi.dart';
+
+import 'acesso/nucleo_servidor.dart';
 import 'canal_nucleo.dart';
+import 'diagnostico.dart';
+import 'trilha.dart';
 export 'canal_nucleo.dart' show ErroNucleo;
 
 /// Erro vindo do núcleo. [tipo] diz o que a tela faz com ele: "ValueError" é mensagem para o
 /// usuário; "BancoTrancado" volta para a tela de acesso.
 typedef _RetornoC = Void Function(Int64 id, Pointer<Utf8> json);
-typedef _IniciarC =
-    Void Function(
-      Pointer<Utf8> raiz,
-      Pointer<NativeFunction<_RetornoC>> retorno,
-    );
-typedef _IniciarD =
-    void Function(
-      Pointer<Utf8> raiz,
-      Pointer<NativeFunction<_RetornoC>> retorno,
-    );
-typedef _ChamarC =
-    Void Function(Int64 id, Pointer<Utf8> metodo, Pointer<Utf8> args);
-typedef _ChamarD =
-    void Function(int id, Pointer<Utf8> metodo, Pointer<Utf8> args);
-typedef _ChamarJaC =
-    Pointer<Utf8> Function(Pointer<Utf8> metodo, Pointer<Utf8> args);
+typedef _IniciarC = Void Function(
+  Pointer<Utf8> raiz,
+  Pointer<NativeFunction<_RetornoC>> retorno,
+);
+typedef _IniciarD = void Function(
+  Pointer<Utf8> raiz,
+  Pointer<NativeFunction<_RetornoC>> retorno,
+);
+typedef _ChamarC = Void Function(
+  Int64 id,
+  Pointer<Utf8> metodo,
+  Pointer<Utf8> args,
+);
+typedef _ChamarD = void Function(
+  int id,
+  Pointer<Utf8> metodo,
+  Pointer<Utf8> args,
+);
+typedef _ChamarJaC = Pointer<Utf8> Function(
+  Pointer<Utf8> metodo,
+  Pointer<Utf8> args,
+);
 typedef _LiberarC = Void Function(Pointer<Utf8> p);
 typedef _LiberarD = void Function(Pointer<Utf8> p);
 typedef _EncerrarC = Void Function();
@@ -50,12 +60,52 @@ class Nucleo {
   static int _proximo = 1;
   static bool _encerrado = false;
 
+  static bool modoCliente = false;
+  static NucleoServidor? servidor;
+
+  /// Identidade da base do servidor em que o modo cliente entrou (nula fora dele).
+  static String? baseServidor;
+
+  static const _locaisComAutorizacao = {
+    'atualizacao.configurar',
+    'atualizacao.verificar',
+    'atualizacao.baixar',
+    'atualizacao.instalar',
+    'atualizacao.pelo_instalador',
+    'exportacao.zip_anexar',
+  };
+
+  static final _operacoesLocais = <String, bool>{};
+  static late final int Function(Pointer<Utf8>) _ehLocal;
+
+  static bool _localNoCliente(String metodo) =>
+      _operacoesLocais.putIfAbsent(metodo, () {
+        final texto = metodo.toNativeUtf8();
+        try {
+          return _ehLocal(texto) != 0;
+        } finally {
+          malloc.free(texto);
+        }
+      });
+
+  static NucleoServidor _servidorAtivo() =>
+      servidor ??
+      (throw ErroNucleo(
+        'ServidorDesconectado',
+        'A conexão com o servidor foi encerrada.',
+      ));
+
   /// Carrega a biblioteca e diz ao núcleo onde ficam database/, logs/ e configs/.
   static void iniciar(String raiz) {
     // As DLLs do programa moram em data/dll, não ao lado do executável.
     final s = Platform.pathSeparator;
     final pasta = File(Platform.resolvedExecutable).parent.path;
     _lib = DynamicLibrary.open('$pasta${s}data${s}dll${s}nucleo.dll');
+    _ehLocal = _lib
+        .lookupFunction<
+          Uint8 Function(Pointer<Utf8>),
+          int Function(Pointer<Utf8>)
+        >('nfse_cliente_operacao_local');
     _chamar = _lib.lookupFunction<_ChamarC, _ChamarD>('nfse_chamar');
     _chamarJa = _lib.lookupFunction<_ChamarJaC, _ChamarJaC>('nfse_chamar_ja');
     _liberar = _lib.lookupFunction<_LiberarC, _LiberarD>('nfse_liberar');
@@ -111,8 +161,49 @@ class Nucleo {
     Map<String, Object?> args, {
     void Function(Object?)? aoAvisar,
   }) {
+    final resposta = _chamarAcompanhando<T>(metodo, args, aoAvisar: aoAvisar);
+    // A resposta costuma mudar a tela: a trilha lê de novo o que está à vista.
+    if (!Trilha.instalada || metodo.startsWith('registro.')) return resposta;
+    return resposta.whenComplete(Trilha.agendar);
+  }
+
+  static Future<T> _chamarAcompanhando<T>(
+    String metodo,
+    Map<String, Object?> args, {
+    void Function(Object?)? aoAvisar,
+  }) {
+    if (modoCliente && !_localNoCliente(metodo)) {
+      return Future.sync(
+        () => _servidorAtivo().rpc<T>(metodo, args, aoAvisar: aoAvisar),
+      );
+    }
+    if (modoCliente && _locaisComAutorizacao.contains(metodo)) {
+      return Future.sync(() async {
+        await _servidorAtivo().rpc<Object?>('autorizar_local', {
+          'metodo': metodo,
+        });
+        return _chamarLocal<T>(metodo, {
+          ...args,
+          '_cliente_local': true,
+        }, aoAvisar);
+      });
+    }
+    return _chamarLocal<T>(
+      metodo,
+      modoCliente ? {...args, '_cliente_local': true} : args,
+      aoAvisar,
+    );
+  }
+
+  static Future<T> _chamarLocal<T>(
+    String metodo,
+    Map<String, Object?> args,
+    void Function(Object?)? aoAvisar,
+  ) {
     final argsJson = jsonEncode(args);
     final id = _proximo++;
+    final tempo = Diagnostico.ativo ? (Stopwatch()..start()) : null;
+    Diagnostico.registrar('nucleo', metodo, 'envio', pedido: id);
     final resultado = _canal.preparar<T>(id, aoAvisar: aoAvisar);
     final m = metodo.toNativeUtf8();
     final a = argsJson.toNativeUtf8();
@@ -124,18 +215,78 @@ class Nucleo {
       malloc.free(m);
       malloc.free(a);
     }
-    return resultado;
+    if (tempo == null) return resultado;
+    return resultado.then(
+      (valor) {
+        Diagnostico.registrar(
+          'nucleo',
+          metodo,
+          'resposta',
+          pedido: id,
+          tempoUs: tempo.elapsedMicroseconds,
+          resultado: 'ok',
+        );
+        return valor;
+      },
+      onError: (Object erro, StackTrace pilha) {
+        Diagnostico.registrar(
+          'nucleo',
+          metodo,
+          'resposta',
+          pedido: id,
+          tempoUs: tempo.elapsedMicroseconds,
+          resultado: erro is ErroNucleo
+              ? erro.tipo
+              : erro.runtimeType.toString(),
+        );
+        Error.throwWithStackTrace(erro, pilha);
+      },
+    );
   }
 
   /// Chamada que responde na hora, na thread da tela — só para o que é memória.
   static T ja<T>(String metodo, [Map<String, Object?> args = const {}]) {
+    if (modoCliente && !_localNoCliente(metodo)) {
+      return _servidorAtivo().ja<T>(metodo, args);
+    }
     final m = metodo.toNativeUtf8();
-    final a = jsonEncode(args).toNativeUtf8();
+    final a = jsonEncode(modoCliente ? {...args, '_cliente_local': true} : args)
+        .toNativeUtf8();
     try {
       return CanalNucleo.abrir(_ler(_chamarJa(m, a))) as T;
     } finally {
       malloc.free(m);
       malloc.free(a);
     }
+  }
+}
+
+/// Preferências de tela (leitor de PDF, bandeja, animação do login).
+///
+/// Valem para esta instalação, no modo normal e no cliente: ficam no arquivo de preferências
+/// da pasta database (ao lado do programa na versão portátil, em ProgramData na instalada),
+/// nunca no banco do servidor, que é de todos os computadores.
+abstract final class Preferencias {
+  // No modo normal, o prestador só serve para achar o valor antigo: até a 1.0.0.7, o leitor de
+  // PDF e a bandeja eram escolhidos por prestador, dentro do banco.
+  static Map<String, Object?> _args(String chave, String prestador) => {
+    'chave': chave,
+    if (!Nucleo.modoCliente && prestador.isNotEmpty) 'prestador': prestador,
+  };
+
+  /// Lê fora da thread da tela.
+  static Future<String> ler(String chave, {String prestador = ''}) =>
+      Nucleo.chamar<String>('preferencias.ler', _args(chave, prestador));
+
+  /// Lê na hora (memória ou arquivo pequeno).
+  static String lerJa(String chave, {String prestador = ''}) =>
+      Nucleo.ja<String>('preferencias.ler', _args(chave, prestador));
+
+  /// Grava na hora. Lança o erro do núcleo quando não consegue.
+  static void gravarJa(String chave, String valor, {String prestador = ''}) {
+    Nucleo.ja<Object?>('preferencias.gravar', {
+      'chave': chave,
+      'valor': valor,
+    });
   }
 }

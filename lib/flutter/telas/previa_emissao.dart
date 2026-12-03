@@ -41,7 +41,7 @@ void abrirPreviaEmissao(
             ('Dados & tributos', Icons.dashboard_outlined),
             ('XML da DPS', Icons.code),
           ],
-          paineis: [previa.painelDados(context), previa.painelXml(context)],
+          paineis: [previa.painelDados(context), previa.painelXml(context)], idLayout: 'Abas.previa_emissao',
         ),
       );
     },
@@ -131,10 +131,7 @@ class _Previa {
                 Icon(Icons.warning_amber_rounded, color: cor, size: 20),
                 const SizedBox(width: 8),
                 Expanded(
-                  child: Text(
-                    'Compatibilidade tributária (IBS/CBS): confira antes de transmitir',
-                    style: TextStyle(color: cor, fontWeight: FontWeight.w700),
-                  ),
+                  child: Tx('Compatibilidade tributária (IBS/CBS): confira antes de transmitir', tema: (_) => TextStyle(color: cor, fontWeight: FontWeight.w700), idLayout: 'Texto.previa_emissao.compatibilidadeTributariaIbsCbsConfira'),
                 ),
               ],
             ),
@@ -142,7 +139,7 @@ class _Previa {
             for (final a in avisos)
               Padding(
                 padding: const EdgeInsets.only(top: 4),
-                child: Text('• $a'),
+                child: Tx('• $a', idLayout: 'Texto.previa_emissao.texto145'),
               ),
           ],
         ),
@@ -203,14 +200,11 @@ class _Previa {
       children: [
         Icon(icone, size: 15, color: cor),
         const SizedBox(width: 6),
-        Text(
-          texto,
-          style: TextStyle(
+        Tx(texto, tema: (_) => TextStyle(
             fontSize: Letra.apoio,
             fontWeight: FontWeight.w600,
             color: cor,
-          ),
-        ),
+          ), idLayout: 'Texto.previa_emissao.texto206'),
       ],
     ),
   );
@@ -238,24 +232,16 @@ class _Previa {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Text(
-                          '${x['rotulo'] ?? ''}',
-                          style: TextStyle(
+                        Tx('${x['rotulo'] ?? ''}', tema: (_) => TextStyle(
                             fontSize: Letra.apoio,
                             color: esquema.onSurfaceVariant,
-                          ),
-                        ),
+                          ), idLayout: 'Texto.previa_emissao.texto241'),
                         const SizedBox(height: 2),
-                        Text(
-                          '${x['valor'] ?? ''}',
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
+                        Tx('${x['valor'] ?? ''}', linhas: 2, corte: TextOverflow.ellipsis, tema: (_) => TextStyle(
                             fontSize: i == 0 ? 20 : Letra.subtitulo,
                             fontWeight: FontWeight.w700,
                             color: i == 0 ? esquema.primary : esquema.onSurface,
-                          ),
-                        ),
+                          ), idLayout: 'Texto.previa_emissao.texto249'),
                       ],
                     ),
                   ),
@@ -345,13 +331,10 @@ class _Previa {
               ),
               const SizedBox(width: 10),
               Expanded(
-                child: Text(
-                  '${c['titulo'] ?? ''}',
-                  style: const TextStyle(
+                child: Tx('${c['titulo'] ?? ''}', tema: (_) => const TextStyle(
                     fontSize: Letra.subtitulo,
                     fontWeight: FontWeight.w700,
-                  ),
-                ),
+                  ), idLayout: 'Texto.previa_emissao.texto348'),
               ),
             ],
           ),
@@ -373,14 +356,11 @@ class _Previa {
         padding: EdgeInsets.only(top: primeira ? 0 : 6),
         child: Row(
           children: [
-            Text(
-              secao.toUpperCase(),
-              style: TextStyle(
+            Tx(secao.toUpperCase(), tema: (_) => TextStyle(
                 fontSize: 10,
                 fontWeight: FontWeight.w700,
                 color: esquema.primary,
-              ),
-            ),
+              ), idLayout: 'Texto.previa_emissao.texto376'),
             const SizedBox(width: 8),
             Expanded(
               child: Container(height: 1, color: esquema.outlineVariant),
@@ -389,10 +369,7 @@ class _Previa {
         ),
       );
     }
-    final rotulo = Text(
-      '${l['rotulo'] ?? ''}',
-      style: TextStyle(fontSize: Letra.apoio, color: esquema.onSurfaceVariant),
-    );
+    final rotulo = Tx('${l['rotulo'] ?? ''}', tema: (_) => TextStyle(fontSize: Letra.apoio, color: esquema.onSurfaceVariant), idLayout: 'Texto.previa_emissao.texto392');
     final valor = '${l['valor'] ?? ''}';
     if (l['longo'] == true) {
       return Column(
@@ -400,7 +377,7 @@ class _Previa {
         children: [
           rotulo,
           const SizedBox(height: 2),
-          Text(valor, style: const TextStyle(fontSize: Letra.texto)),
+          Tx(valor, tema: (_) => const TextStyle(fontSize: Letra.texto), idLayout: 'Texto.previa_emissao.texto403'),
         ],
       );
     }
@@ -411,14 +388,10 @@ class _Previa {
         const SizedBox(width: 12),
         Expanded(
           flex: 6,
-          child: Text(
-            valor,
-            textAlign: TextAlign.right,
-            style: const TextStyle(
+          child: Tx(valor, alinhar: TextAlign.right, tema: (_) => const TextStyle(
               fontSize: Letra.texto,
               fontWeight: FontWeight.w600,
-            ),
-          ),
+            ), idLayout: 'Texto.previa_emissao.texto414'),
         ),
       ],
     );
@@ -451,7 +424,7 @@ class _Previa {
                     ? 'DPS assinada (o que seria transmitido)'
                     : 'DPS sem assinatura',
                 tam: Letra.apoio,
-                cor: esquema.onSurfaceVariant,
+                cor: esquema.onSurfaceVariant, idLayout: 'Texto.previa_emissao.tituloXml',
               ),
             ],
           ),
@@ -461,13 +434,17 @@ class _Previa {
               cor: esquema.surfaceContainerLow,
               raio: BorderRadius.circular(10),
               borda: Border.all(color: esquema.outlineVariant),
-              child: SingleChildScrollView(
-                padding: const EdgeInsets.all(14),
-                child: Tx(
-                  _xmlExibido,
-                  selecionavel: true,
-                  tam: Letra.codigo,
-                  fonte: 'Consolas',
+              // O XML não vai para o log (só a menção de que estava à vista).
+              child: ForaDaTrilha(
+                resumo: comAssinatura ? 'XML da DPS assinada' : 'XML da DPS',
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.all(14),
+                  child: Tx(
+                    _xmlExibido,
+                    selecionavel: true,
+                    tam: Letra.codigo,
+                    fonte: 'Consolas', idLayout: 'Texto.previa_emissao.xml',
+                  ),
                 ),
               ),
             ),
@@ -486,7 +463,7 @@ class _Previa {
                             'envio; ela envolve esta DPS e acrescenta número, chave e os '
                             'valores apurados.',
                   tam: Letra.apoio,
-                  cor: esquema.onSurfaceVariant,
+                  cor: esquema.onSurfaceVariant, idLayout: 'Texto.previa_emissao.rodape',
                 ),
               ),
               const SizedBox(width: 12),

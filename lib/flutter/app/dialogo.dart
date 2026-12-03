@@ -37,8 +37,9 @@ class Dialogo extends ChangeNotifier {
   final Widget Function(BuildContext)? titulo;
   Widget Function(BuildContext) conteudo;
 
-  /// Largura declarada pelo conteúdo: é ela que dimensiona o cartão.
-  final double? largura;
+  /// Largura declarada pelo conteúdo: é ela que dimensiona o cartão. Pode mudar com a janela
+  /// aberta (o conteúdo trocou); vale a partir do próximo [atualizar].
+  double? largura;
   final String? idLayout;
   List<Widget> Function(BuildContext)? acoes;
   final WidgetBuilder? acaoEsquerda;
@@ -65,7 +66,9 @@ class Dialogo extends ChangeNotifier {
 
   /// Redesenha esta janela.
   void atualizar() {
-    if (aberto) notifyListeners();
+    if (!aberto) return;
+    notifyListeners();
+    Trilha.agendar();
   }
 
   /// Campo de texto que morre com a janela.
@@ -106,8 +109,9 @@ class Dialogo extends ChangeNotifier {
   }
 }
 
+/// Título de janela. O editor de layout ajusta cada título pelo texto dele.
 Widget textoTitulo(String t, {FontWeight? peso, Color? cor}) =>
-    Tx(t, tam: Letra.titulo, peso: peso, cor: cor);
+    Tx(t, tam: Letra.titulo, peso: peso, cor: cor, idLayout: 'Titulo.janela.$t');
 
 const double _calha = 16;
 
@@ -137,7 +141,11 @@ class CartaoDialogo extends StatelessWidget {
       if (t != null) {
         filhos.add(
           comCalha(
-            t is LinhaTitulo ? SizedBox(width: larguraConteudo, child: t) : t,
+            TituloNaTrilha(
+              child: t is LinhaTitulo
+                  ? SizedBox(width: larguraConteudo, child: t)
+                  : t,
+            ),
           ),
         );
       }
@@ -191,7 +199,7 @@ class CartaoDialogo extends StatelessWidget {
           width: ajuste.largura,
           height: ajuste.altura,
           child: Ct(
-            cor: Theme.of(context).colorScheme.surfaceContainerHigh,
+            cor: ajuste.fundo ?? Theme.of(context).colorScheme.surfaceContainerHigh,
             raio: BorderRadius.circular(16),
             padding: const EdgeInsets.fromLTRB(24, 20, 24 - _calha, 16),
             sombra: [
@@ -205,16 +213,26 @@ class CartaoDialogo extends StatelessWidget {
           ),
         ),
       );
-      return GrupoLayoutScope(
-        id: id,
-        child: alvoLayout(
-          context,
-          card,
+      // O que a janela mostra vai para o log com o título dela (ver trilha.dart).
+      return SecaoNaTrilha(
+        chave: d,
+        janela: true,
+        child: GrupoLayoutScope(
           id: id,
-          nome: 'Janela / overlay',
-          tipo: 'janela',
-          grupo: true,
-          propriedades: {'espaco': ajuste.espaco ?? 16},
+          child: alvoLayout(
+            context,
+            card,
+            id: id,
+            nome: 'Janela / overlay',
+            tipo: 'janela',
+            grupo: true,
+            propriedades: {
+              'espaco': ajuste.espaco ?? 16,
+              'fundo': (ajuste.fundo ??
+                      Theme.of(context).colorScheme.surfaceContainerHigh)
+                  .toARGB32(),
+            },
+          ),
         ),
       );
     },

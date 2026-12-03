@@ -163,6 +163,7 @@ void abrirCliente(
   bool temServico() => slugAtual.isNotEmpty && servicos.containsKey(slugAtual);
   var jaSalvo = editando;
   var docSalvo = editando ? soDoc(fs('documento')) : '';
+  var revisaoTomador = form['revisao'] as String?;
   var abaAtual = emLote ? 1 : aba;
   var carregandoServicos = false;
   var falhaServicos = false;
@@ -310,7 +311,7 @@ void abrirCliente(
       titulo: (_) => textoTitulo('Remover contato'),
       largura: 360,
       conteudo: (_) =>
-          Tx('Remover ${contato.rotulo}: ${contato.valor.text.trim()}?'),
+          Tx('Remover ${contato.rotulo}: ${contato.valor.text.trim()}?', idLayout: 'Texto.cliente_form.removerContato'),
       acoes: (_) => [
         Botao.texto('Cancelar', aoClicar: () => app.fecharEsta(confirmacao), idLayout: 'ClienteForm.botaoCancelar'),
         Botao(
@@ -695,7 +696,7 @@ void abrirCliente(
         ),
         const Tx(
           'A referência é o mês da competência do aluguel. Dias que não existirem serão ajustados ao último dia do mês.',
-          tam: Letra.apoio,
+          tam: Letra.apoio, idLayout: 'Texto.cliente_form.explicacaoReferencia',
         ),
       ], justa: true),
       acoes: (_) => [
@@ -1352,23 +1353,20 @@ void abrirCliente(
       }
     }
     var doc = docSalvo;
+    final eraCadastroNovo = !jaSalvo;
     try {
       if (novo != null) {
-        // Documento mudou na edição? Move o cadastro (e o grupo) antes de salvar.
-        if (jaSalvo &&
-            docSalvo.isNotEmpty &&
-            docSalvo != soDoc(novo['documento'] as String)) {
-          ja<Object?>('cadastro.rename_tomador', {
-            'prestador': p,
-            'antigo': docSalvo,
-            'novo': novo['documento'],
-          });
-        }
-        ja<Object?>('cadastro.save_tomador_form', {
+        revisaoTomador = ja<String>('cadastro.save_tomador_form', {
           'prestador': p,
           'form': novo,
+          'revisao': revisaoTomador,
+          if (jaSalvo) 'anterior': docSalvo,
+          if (grupo != grupoAtual) 'grupo': grupo,
         });
         doc = soDoc(novo['documento'] as String);
+        docSalvo = doc;
+        jaSalvo = true;
+        grupoAtual = grupo;
       }
       if (comServ) {
         for (final s in removidos) {
@@ -1392,22 +1390,9 @@ void abrirCliente(
       app.toast('$e', erro: true);
       return;
     }
-    if (novo != null) {
-      try {
-        ja<Object?>('cadastro.set_tomador_grupo', {
-          'prestador': p,
-          'tomador': novo['documento'],
-          'grupo': grupo,
-        });
-        grupoAtual = grupo;
-      } catch (e) {
-        app.toast('$e', erro: true);
-        return;
-      }
-    }
     final nomeCli = novo != null ? novo['xNome'] as String : _cima(fNome.text);
     registrar(
-      'Cliente ${jaSalvo ? 'editado' : 'criado'}: $nomeCli ($doc) prestador=$p — '
+      'Cliente ${eraCadastroNovo ? 'criado' : 'editado'}: $nomeCli ($doc) prestador=$p — '
       '${[if (comDados) 'dados', if (comServ) '${ordem.length} serviço(s)'].join(' + ')}',
     );
     // NÃO fecha a janela: mantém a tela/serviço atual, apenas re-trava o que foi salvo.
@@ -1461,7 +1446,7 @@ void abrirCliente(
     ocultarContador: ocultarContador,
     dica: dica,
     dicaMouse: dicaMouse,
-    textoSufixo: pct ? const Text('%') : null,
+    textoSufixo: pct ? const Tx('%', idLayout: 'Texto.cliente_form.texto1449') : null,
     mascara: mascara ?? (pct ? pctVirgula : null),
     aoMudar: aoMudar,
     idLayout: tamanho.id,
@@ -1740,7 +1725,7 @@ void abrirCliente(
         negrito('Informações / contatos'),
         Tx(
           'A estrela indica o contato principal de cada tipo usado na NFS-e.',
-          tam: Letra.apoio,
+          tam: Letra.apoio, idLayout: 'Texto.cliente_form.explicacaoEstrela',
         ),
         Padding(
           padding: const EdgeInsets.only(right: 32),
@@ -3045,7 +3030,7 @@ void abrirCliente(
               abaAtual = i == 1 ? 1 : 0;
               d.atualizar();
             },
-            paineis: [painel(abaDados()), painel(abaServico())],
+            paineis: [painel(abaDados()), painel(abaServico())], idLayout: 'Abas.cliente_form',
           ),
   );
   d.acoes = (_) => emLote
@@ -3067,6 +3052,7 @@ void abrirCliente(
                       app,
                       docSalvo,
                       _cima(fNome.text),
+                      revisaoTomador,
                     ),
                   ),
                   largura: TamanhosServicosTributos.botaoExcluirCliente.largura,
@@ -3162,12 +3148,14 @@ void abrirCliente(
 
 /// Exclui o CADASTRO do cliente (mantém as notas emitidas). Pede confirmação digitando o
 /// documento.
-void _confirmarExcluirCliente(App app, String doc, String nome) {
+void _confirmarExcluirCliente(App app, String doc, String nome, String? revisao) {
+  final prestador = app.prestador;
   late final Dialogo d;
   late final TextEditingController campo;
   late final FocusNode focoDoCampo;
 
   void excluir() {
+    if (app.prestador != prestador) return;
     if (soDoc(campo.text) != soDoc(doc)) {
       app.toast(
         'Documento não confere. Digite exatamente para confirmar.',
@@ -3178,8 +3166,9 @@ void _confirmarExcluirCliente(App app, String doc, String nome) {
     }
     try {
       ja<Object?>('cadastro.delete_tomador', {
-        'prestador': app.prestador,
+        'prestador': prestador,
         'tomador': doc,
+        if (revisao != null) 'revisao': revisao,
       });
     } catch (e) {
       app.toast('$e', erro: true);

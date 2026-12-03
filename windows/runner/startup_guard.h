@@ -2,118 +2,72 @@
 #define RUNNER_STARTUP_GUARD_H_
 
 #include <windows.h>
-#include <cwctype>
-#include <string>
 
-// Evita abrir outra instancia do mesmo executavel enquanto o Flutter prepara o acesso.
-class StartupGuard {
+// O modo normal é único na máquina. O cliente é único na sessão do Windows,
+// inclusive quando várias sessões WTS usam o mesmo executável.
+class Instancia {
  public:
-  explicit StartupGuard(bool ativa = true) {
-    if (!ativa) return;
-    wchar_t path[32768] = {};
-    GetModuleFileNameW(nullptr, path, 32768);
-    unsigned long long hash = 14695981039346656037ull;
-    for (const wchar_t* c = path; *c; ++c) {
-      hash ^= static_cast<unsigned long long>(towlower(*c));
-      hash *= 1099511628211ull;
-    }
-    const auto name = L"Local\\BaiacuNFSe.Startup." + std::to_wstring(hash);
-    mutex_ = CreateMutexW(nullptr, TRUE, name.c_str());
-    duplicate_ = mutex_ && GetLastError() == ERROR_ALREADY_EXISTS;
-    if (duplicate_) {
-      if (HWND previous = FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"Baiacu NFS-e")) {
-        SetForegroundWindow(previous);
-      }
-    }
-  }
-  ~StartupGuard() { Finish(); }
-  StartupGuard(const StartupGuard&) = delete;
-  StartupGuard& operator=(const StartupGuard&) = delete;
-  bool duplicate() const { return duplicate_; }
-  void Finish() {
-    if (!mutex_) return;
-    if (!duplicate_) ReleaseMutex(mutex_);
-    CloseHandle(mutex_);
-    mutex_ = nullptr;
+  Instancia() = default;
+  ~Instancia() { if (trava_) CloseHandle(trava_); }
+  Instancia(const Instancia&) = delete;
+  Instancia& operator=(const Instancia&) = delete;
+
+  static const wchar_t* Titulo(bool cliente) {
+    return cliente ? L"Baiacu NFS-e \u2014 Modo Cliente" : L"Baiacu NFS-e";
   }
 
- private:
-  HANDLE mutex_ = nullptr;
-  bool duplicate_ = false;
-};
+  bool AbrirPainelServidor() {
+    trava_ = CreateMutexW(nullptr, FALSE, L"Global\\BaiacuNFSe.PainelServidor.v1");
+    return trava_ && GetLastError() != ERROR_ALREADY_EXISTS;
+  }
 
-// Um programa aberto por COMPUTADOR (todas as sessoes do Windows): instalado para todos os
-// usuarios, o banco e um so, e duas copias abertas ao mesmo tempo (troca rapida de usuario,
-// area de trabalho remota) disputariam a numeracao e as chaves. A trava vale enquanto o
-// processo vive; o Windows a solta sozinho quando ele fecha (ate num travamento).
-class MachineGuard {
- public:
-  // [espera_ms]: quanto esperar a outra copia fechar (a reabertura depois de restaurar um backup
-  // ou de uma atualizacao comeca antes de a copia antiga terminar de sair).
-  explicit MachineGuard(DWORD espera_ms = 0) {
-    const ULONGLONG limite = GetTickCount64() + espera_ms;
+  static void AvisarPainelServidor() {
+    const auto titulo = L"Baiacu NFS-e Server";
+    HWND anterior = FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", titulo);
+    if (anterior) {
+      ShowWindow(anterior, SW_RESTORE);
+      SetForegroundWindow(anterior);
+    } else {
+      MessageBoxW(nullptr, L"Já existe um painel do Baiacu NFS-e Server neste computador, ou o Windows não conseguiu abrir a trava.", titulo, MB_OK | MB_ICONINFORMATION);
+    }
+  }
+
+  bool Alternar(bool cliente, DWORD espera_ms = 0) {
+    if (trava_ && cliente_ == cliente) return true;
+    const auto nome = cliente ? L"Local\\BaiacuNFSe.Cliente.v1"
+                              : L"Global\\BaiacuNFSe.Normal.v1";
+    const auto limite = GetTickCount64() + espera_ms;
     for (;;) {
-      Tentar();
-      if (!busy_ || GetTickCount64() >= limite) return;
+      HANDLE nova = CreateMutexW(nullptr, FALSE, nome);
+      const DWORD erro = GetLastError();
+      if (nova && erro != ERROR_ALREADY_EXISTS) {
+        if (trava_) CloseHandle(trava_);
+        trava_ = nova;
+        cliente_ = cliente;
+        return true;
+      }
+      if (nova) CloseHandle(nova);
+      if (GetTickCount64() >= limite ||
+          (erro != ERROR_ACCESS_DENIED && erro != ERROR_ALREADY_EXISTS)) return false;
       Sleep(250);
     }
   }
 
- private:
-  void Tentar() {
-    busy_ = false;
-    wchar_t path[32768] = {};
-    GetModuleFileNameW(nullptr, path, 32768);
-    unsigned long long hash = 14695981039346656037ull;
-    for (const wchar_t* c = path; *c; ++c) {
-      hash ^= static_cast<unsigned long long>(towlower(*c));
-      hash *= 1099511628211ull;
-    }
-    const auto name = L"Global\\BaiacuNFSe.Aberto." + std::to_wstring(hash);
-    // Sem DACL: qualquer usuario do computador enxerga a trava de outro.
-    SECURITY_DESCRIPTOR sd;
-    InitializeSecurityDescriptor(&sd, SECURITY_DESCRIPTOR_REVISION);
-    SetSecurityDescriptorDacl(&sd, TRUE, nullptr, FALSE);
-    SECURITY_ATTRIBUTES sa{sizeof(sa), &sd, FALSE};
-    mutex_ = CreateMutexW(&sa, FALSE, name.c_str());
-    const DWORD erro = GetLastError();
-    if (!mutex_) {
-      // Criada por outro usuario sem acesso para este: ja esta aberta.
-      busy_ = erro == ERROR_ACCESS_DENIED;
-      return;
-    }
-    if (erro == ERROR_ALREADY_EXISTS) {
-      busy_ = true;
-      CloseHandle(mutex_);
-      mutex_ = nullptr;
-    }
-  }
-
- public:
-  ~MachineGuard() {
-    if (mutex_) CloseHandle(mutex_);
-  }
-  MachineGuard(const MachineGuard&) = delete;
-  MachineGuard& operator=(const MachineGuard&) = delete;
-  bool busy() const { return busy_; }
-
-  // Ja aberto: na mesma sessao, traz a janela para a frente; em outra sessao (outro usuario do
-  // Windows), avisa.
-  static void Warn() {
-    if (HWND previous = FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", L"Baiacu NFS-e")) {
-      ShowWindow(previous, SW_RESTORE);
-      SetForegroundWindow(previous);
+  static void Avisar(bool cliente) {
+    HWND anterior = FindWindowW(L"FLUTTER_RUNNER_WIN32_WINDOW", Titulo(cliente));
+    if (anterior) {
+      ShowWindow(anterior, SW_RESTORE);
+      SetForegroundWindow(anterior);
       return;
     }
     MessageBoxW(nullptr,
-                L"O Baiacu NFS-e já está aberto neste computador, por outro usuário do Windows.\n\n"
-                L"Para proteger os dados, ele só pode ficar aberto uma vez por computador. "
-                L"Peça para essa pessoa fechar o programa (ou sair da conta dela) e tente de novo.",
-                L"Baiacu NFS-e", MB_OK | MB_ICONINFORMATION);
+        cliente ? L"Não foi possível abrir outra janela no Modo Cliente nesta sessão do Windows."
+                : L"O Modo Normal só pode ser aberto uma vez por computador. Para trabalhar com uma base compartilhada, use o atalho Modo Cliente.",
+        Titulo(cliente), MB_OK | MB_ICONINFORMATION);
   }
 
  private:
-  HANDLE mutex_ = nullptr;
-  bool busy_ = false;
+  HANDLE trava_ = nullptr;
+  bool cliente_ = false;
 };
 #endif

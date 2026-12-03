@@ -4,12 +4,17 @@
 //! reaproveita a conexão e os cookies entre as chamadas (POST /nfse, GET do XML e GET do DANFSe
 //! batem no mesmo host) e vive UMA operação: nunca é global, para a conexão autenticada de um
 //! prestador não servir a outro.
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use serde_json::{Map, Value, json};
 use ureq::config::IpFamily;
 use ureq::unversioned::resolver::DefaultResolver;
-use ureq::unversioned::transport::{ConnectProxyConnector, Connector, TcpConnector};
+use ureq::unversioned::transport::{
+    Buffers, ConnectProxyConnector, ConnectionDetails, Connector, NextTimeout, TcpConnector,
+    Transport,
+};
 use ureq::{Agent, ResponseExt};
 
 use crate::certificado::Material;
@@ -146,10 +151,66 @@ impl Resposta {
     }
 }
 
+/// Conta os bytes do pedido HTTP escritos na conexão, já acima do TLS: o aperto de mão e o
+/// CONNECT do proxy não entram. Uma falha sem nenhum byte escrito prova que o pedido nem saiu
+/// deste computador, então o servidor não pode tê-lo processado.
+#[derive(Debug, Clone, Default)]
+struct Medidor(Arc<AtomicU64>);
+
+#[derive(Debug)]
+struct Medido<T> {
+    transporte: T,
+    escritos: Arc<AtomicU64>,
+}
+
+impl<In: Transport> Connector<In> for Medidor {
+    type Out = Medido<In>;
+
+    fn connect(
+        &self,
+        _detalhes: &ConnectionDetails,
+        anterior: Option<In>,
+    ) -> Result<Option<Self::Out>, ureq::Error> {
+        Ok(anterior.map(|transporte| Medido { transporte, escritos: Arc::clone(&self.0) }))
+    }
+}
+
+impl<T: Transport> Transport for Medido<T> {
+    fn buffers(&mut self) -> &mut dyn Buffers {
+        self.transporte.buffers()
+    }
+
+    fn transmit_output(&mut self, amount: usize, timeout: NextTimeout) -> Result<(), ureq::Error> {
+        // Conta antes de escrever: uma escrita interrompida pode ter entregado parte do pedido.
+        self.escritos.fetch_add(amount as u64, Ordering::SeqCst);
+        self.transporte.transmit_output(amount, timeout)
+    }
+
+    fn await_input(&mut self, timeout: NextTimeout) -> Result<bool, ureq::Error> {
+        self.transporte.await_input(timeout)
+    }
+
+    fn is_open(&mut self) -> bool {
+        self.transporte.is_open()
+    }
+
+    fn is_tls(&self) -> bool {
+        self.transporte.is_tls()
+    }
+}
+
+/// A falha aconteceu antes de qualquer byte do pedido sair (DNS, conexão recusada, aperto de mão
+/// do TLS): o servidor certamente não recebeu nem processou o pedido.
+pub fn pedido_nao_enviado(e: &Erro) -> bool {
+    e.dado("pedido_enviado") == &Value::Bool(false)
+}
+
 /// Conexões reaproveitadas de UMA operação.
 #[derive(Clone)]
 pub struct Sessao {
     agente: Agent,
+    /// Bytes de pedidos HTTP já escritos pelas conexões desta sessão.
+    enviados: Arc<AtomicU64>,
 }
 
 fn dur(s: f64) -> Option<Duration> {
@@ -164,10 +225,13 @@ impl Sessao {
         identificacao: &str,
         so_ipv4: bool,
     ) -> Res<Sessao> {
+        let medidor = Medidor::default();
+        let enviados = Arc::clone(&medidor.0);
         let conector =
             ().chain(ConnectProxyConnector::default())
                 .chain(TcpConnector::default())
-                .chain(Conector::novo(material)?);
+                .chain(Conector::novo(material)?)
+                .chain(medidor);
         let config = Agent::config_builder()
             .http_status_as_error(false)
             .user_agent(identificacao)
@@ -185,6 +249,7 @@ impl Sessao {
             .build();
         Ok(Sessao {
             agente: Agent::with_parts(config, conector, DefaultResolver::default()),
+            enviados,
         })
     }
 
@@ -284,6 +349,13 @@ impl Sessao {
         for (k, v) in cabecalhos {
             pedido = pedido.header(*k, *v);
         }
-        Self::concluir("POST", pedido.send(texto.as_bytes()))
+        let antes = self.enviados.load(Ordering::SeqCst);
+        Self::concluir("POST", pedido.send(texto.as_bytes())).map_err(|e| {
+            if self.enviados.load(Ordering::SeqCst) == antes {
+                e.com_dados(json!({"pedido_enviado": false}))
+            } else {
+                e
+            }
+        })
     }
 }

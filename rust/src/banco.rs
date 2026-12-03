@@ -35,7 +35,7 @@ struct Estado {
 
 static ESTADO: PorCliente<Estado> = PorCliente::novo();
 
-#[cfg(windows)]
+#[cfg(any(windows, feature = "servidor"))]
 pub(crate) fn esquecer_cliente(pid: u32) {
     ESTADO.esquecer(pid);
 }
@@ -45,6 +45,27 @@ const TABELAS_BACKUP: [&str; 3] = ["arquivo", "config", "contador"];
 
 pub fn caminho_db() -> PathBuf {
     caminhos::raiz().join("database").join("dados.db")
+}
+
+/// Coordena os processos Baiacu sem manter uma transação SQLite aberta.
+pub(crate) fn reservar_acesso(exclusivo: bool) -> Res<fs::File> {
+    let pasta = caminhos::raiz().join("database");
+    fs::create_dir_all(&pasta)?;
+    let arquivo = fs::OpenOptions::new().read(true).write(true)
+        .create(true).truncate(false).open(pasta.join("baiacu-acesso.lock"))?;
+    let resultado = if exclusivo { arquivo.try_lock() } else { arquivo.try_lock_shared() };
+    match resultado {
+        Ok(()) => Ok(arquivo),
+        Err(std::fs::TryLockError::WouldBlock) => Err(Erro::novo(
+            "BaseEmUso",
+            if exclusivo {
+                "A base está em uso. Encerre as operações locais ou a outra instância do Baiacu Server."
+            } else {
+                "A base está em uso exclusivo. Se estiver sob gestão do Baiacu Server, abra o Modo Cliente."
+            },
+        )),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.into()),
+    }
 }
 
 // ------------------------------------------------------------------------------- //
@@ -102,6 +123,15 @@ pub fn chave_atual() -> Option<(Vec<u8>, Vec<u8>)> {
         (Some(c), Some(s)) => Some((c.clone(), s.clone())),
         _ => None,
     }
+}
+
+/// A chave e o schema já foram validados pelo primeiro login no processo servidor.
+#[cfg(feature = "servidor")]
+pub(crate) fn preparar_sessao_servidor(chave: &[u8], sal: &[u8]) {
+    let mut e = ESTADO.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    e.chave = Some(chave.to_vec());
+    e.sal = Some(sal.to_vec());
+    e.iniciado = true;
 }
 
 fn pragma_chave(chave: &[u8], sal: &[u8]) -> String {
@@ -207,6 +237,29 @@ pub fn criar_tabelas(con: &Connection) -> Res<()> {
         CREATE TABLE IF NOT EXISTS arquivo (
             nome TEXT PRIMARY KEY
         );
+        CREATE TABLE IF NOT EXISTS revisao_tomador (
+            arquivo TEXT PRIMARY KEY,
+            revisao BLOB NOT NULL
+        );
+        CREATE TRIGGER IF NOT EXISTS revisao_tomador_ao_gravar
+        AFTER INSERT ON arquivo WHEN NEW.nome GLOB 'pessoas/*/tomador/*/config_tomador.ini'
+        BEGIN
+            INSERT INTO revisao_tomador VALUES (NEW.nome, randomblob(16))
+            ON CONFLICT(arquivo) DO UPDATE SET revisao = excluded.revisao;
+        END;
+        CREATE TRIGGER IF NOT EXISTS revisao_tomador_ao_mover
+        AFTER UPDATE OF nome ON arquivo
+        WHEN OLD.nome GLOB 'pessoas/*/tomador/*/config_tomador.ini'
+        BEGIN
+            DELETE FROM revisao_tomador WHERE arquivo = OLD.nome;
+            INSERT INTO revisao_tomador VALUES (NEW.nome, randomblob(16))
+            ON CONFLICT(arquivo) DO UPDATE SET revisao = excluded.revisao;
+        END;
+        CREATE TRIGGER IF NOT EXISTS revisao_tomador_ao_excluir
+        AFTER DELETE ON arquivo WHEN OLD.nome GLOB 'pessoas/*/tomador/*/config_tomador.ini'
+        BEGIN
+            DELETE FROM revisao_tomador WHERE arquivo = OLD.nome;
+        END;
         CREATE TABLE IF NOT EXISTS config (
             arquivo TEXT NOT NULL,
             secao   TEXT NOT NULL,
@@ -245,6 +298,33 @@ pub fn criar_tabelas(con: &Connection) -> Res<()> {
             config    TEXT NOT NULL DEFAULT '',
             PRIMARY KEY (prestador, id, situacao)
         );
+        CREATE TABLE IF NOT EXISTS dps_homologacao_livre (
+            prestador TEXT NOT NULL,
+            serie INTEGER NOT NULL,
+            numero INTEGER NOT NULL,
+            PRIMARY KEY (prestador, serie, numero)
+        ) WITHOUT ROWID;
+        -- Números de DPS reservados que a SEFIN certamente não processou, abaixo do último
+        -- reservado: são os primeiros a ser usados de novo, na mesma série (a DPS é única por
+        -- série e número). Vale para os dois ambientes. Substitui dps_homologacao_livre.
+        CREATE TABLE IF NOT EXISTS dps_numero_livre (
+            prestador TEXT NOT NULL,
+            ambiente TEXT NOT NULL,
+            serie INTEGER NOT NULL,
+            numero INTEGER NOT NULL,
+            PRIMARY KEY (prestador, ambiente, serie, numero)
+        ) WITHOUT ROWID;
+        INSERT OR IGNORE INTO dps_numero_livre (prestador, ambiente, serie, numero)
+            SELECT prestador, '2', serie, numero FROM dps_homologacao_livre;
+        DELETE FROM dps_homologacao_livre;
+        CREATE TABLE IF NOT EXISTS emissao_operacao (
+            prestador TEXT NOT NULL, protocolo TEXT NOT NULL, solicitacao TEXT NOT NULL,
+            dps TEXT NOT NULL, situacao TEXT NOT NULL, resultado TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (prestador, protocolo), UNIQUE (prestador, dps)
+        );
+        CREATE INDEX IF NOT EXISTS pendente_tomador_ativo ON pendente
+            (prestador, CASE WHEN json_valid(meta) THEN json_extract(meta, '$.tomador') END)
+            WHERE situacao IN ('fila','lote');
         CREATE TABLE IF NOT EXISTS lote (
             prestador TEXT NOT NULL, id TEXT NOT NULL, documento TEXT NOT NULL,
             revisao INTEGER NOT NULL, PRIMARY KEY (prestador, id)
@@ -263,6 +343,11 @@ pub fn criar_tabelas(con: &Connection) -> Res<()> {
             prestador TEXT NOT NULL, id TEXT NOT NULL, criado TEXT NOT NULL,
             PRIMARY KEY (prestador, id)
         );
+        CREATE TABLE IF NOT EXISTS lote_reserva (
+            prestador TEXT NOT NULL, tomador TEXT NOT NULL, lote TEXT NOT NULL,
+            PRIMARY KEY (prestador, tomador)
+        );
+        CREATE INDEX IF NOT EXISTS lote_reserva_execucao ON lote_reserva (prestador, lote);
         CREATE TABLE IF NOT EXISTS lote_envio (
             prestador TEXT NOT NULL, lote TEXT NOT NULL, linha TEXT NOT NULL,
             ambiente TEXT NOT NULL, competencia TEXT NOT NULL, estado TEXT NOT NULL,
@@ -342,26 +427,113 @@ pub fn set_meta(chave: &str, valor: &str) -> Res<()> {
 pub fn load_ini(caminho: &str, literal: bool) -> Res<Ini> {
     if gerenciado(caminho) {
         let con = conn()?;
-        let mut st = con.prepare("SELECT secao, opcao, valor FROM config WHERE arquivo = ?1")?;
-        let mut ini = Ini::novo();
-        let linhas = st.query_map([caminhos::chave_logica(caminho)], |r| {
-            Ok((
-                r.get::<_, String>(0)?,
-                r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-            ))
-        })?;
-        for linha in linhas {
-            let (secao, opcao, valor) = linha?;
-            ini.por(&secao, &opcao, &valor);
-        }
-        return Ok(ini);
+        return carregar_ini(&con, &caminhos::chave_logica(caminho));
     }
     let p = caminhos::absoluto(caminho);
     if caminho.starts_with("configs/") {
         return Ini::de_arquivo(&p, literal);
     }
     caminhos::arquivo_usuario(|| Ini::de_arquivo(&p, literal))
+}
+
+pub(crate) fn carregar_ini(con: &Connection, chave: &str) -> Res<Ini> {
+    let mut st = con.prepare("SELECT secao, opcao, valor FROM config WHERE arquivo = ?1")?;
+    let linhas = st.query_map([chave], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+    let mut ini = Ini::novo();
+    for linha in linhas {
+        let (secao, opcao, valor): (String, String, String) = linha?;
+        ini.por(&secao, &opcao, &valor);
+    }
+    Ok(ini)
+}
+
+pub(crate) fn revisao_tomador(con: &Connection, chave: &str) -> Res<Option<String>> {
+    Ok(con.query_row(
+        "SELECT CASE WHEN r.revisao IS NULL THEN 'legado' ELSE lower(hex(r.revisao)) END FROM arquivo a
+         LEFT JOIN revisao_tomador r ON r.arquivo = a.nome WHERE a.nome = ?1",
+        [chave],
+        |r| r.get(0),
+    ).optional()?)
+}
+
+pub(crate) fn ler_tomador_versionado(caminho: &str) -> Res<Option<(Ini, String)>> {
+    let chave = caminhos::chave_logica(caminho);
+    let mut con = conn()?;
+    let tx = con.transaction()?;
+    let Some(revisao) = revisao_tomador(&tx, &chave)? else { return Ok(None) };
+    Ok(Some((carregar_ini(&tx, &chave)?, revisao)))
+}
+
+#[cfg(feature = "servidor")]
+pub(crate) fn gravar_tomador_versionado(
+    caminho: &str,
+    ini: &Ini,
+    esperada: Option<&str>,
+    autorizar: impl FnOnce(&Connection) -> Res<()>,
+) -> Res<String> {
+    let chave = caminhos::chave_logica(caminho);
+    let inicio = std::time::Instant::now();
+    let mut con = conn()?;
+    let pool_us = inicio.elapsed().as_micros();
+    let inicio = std::time::Instant::now();
+    let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    autorizar(&tx)?;
+    let nova = gravar_tomador_em(&tx, &chave, ini, esperada)?;
+    let transacao_us = inicio.elapsed().as_micros();
+    let commit = std::time::Instant::now();
+    tx.commit()?;
+    crate::servidor::debug(format_args!(
+        "banco=sqlcipher conexao={} fase=gravacao pool_us={pool_us} transacao_us={transacao_us} commit_us={}",
+        crate::contexto_cliente::atual(), commit.elapsed().as_micros()
+    ));
+    Ok(nova)
+}
+
+pub(crate) fn conferir_revisao_tomador(
+    con: &Connection, chave: &str, esperada: Option<&str>,
+) -> Res<()> {
+    if revisao_tomador(con, chave)?.as_deref() != esperada {
+        return Err(Erro::novo(
+            "ConflitoDeRevisao",
+            "Este cadastro mudou desde que você o abriu. Abra a versão atual antes de continuar.",
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn gravar_tomador_em(
+    con: &Connection, chave: &str, ini: &Ini, esperada: Option<&str>,
+) -> Res<String> {
+    conferir_revisao_tomador(con, chave, esperada)?;
+    gravar_ini(con, chave, ini)?;
+    revisao_tomador(con, chave)?
+        .ok_or_else(|| Erro::runtime("Revisão do cadastro indisponível."))
+}
+
+pub(crate) fn excluir_tomador_versionado(
+    cadastro: &str,
+    diretorio: &str,
+    grupos: &str,
+    documento: &str,
+    esperada: &str,
+    autorizar: impl FnOnce(&Connection) -> Res<()>,
+) -> Res<()> {
+    let mut con = conn()?;
+    let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    autorizar(&tx)?;
+    if revisao_tomador(&tx, &caminhos::chave_logica(cadastro))?.as_deref() != Some(esperada) {
+        return Err(Erro::novo(
+            "ConflitoDeRevisao",
+            "Este cadastro mudou desde que você o abriu. Confira a versão atual antes de excluir.",
+        ));
+    }
+    delete_prefix_em(&tx, diretorio)?;
+    tx.execute(
+        "DELETE FROM config WHERE arquivo = ?1 AND secao = 'membros' AND opcao = ?2",
+        params![caminhos::chave_logica(grupos), documento],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 pub fn exists_ini(caminho: &str) -> Res<bool> {
@@ -413,28 +585,35 @@ pub fn save_ini(caminho: &str, ini: &Ini) -> Res<()> {
     let chave = caminhos::chave_logica(caminho);
     let mut con = conn()?;
     let tx = con.transaction()?;
-    tx.execute(
+    gravar_ini(&tx, &chave, ini)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn gravar_ini(con: &Connection, chave: &str, ini: &Ini) -> Res<()> {
+    con.execute(
         "INSERT OR REPLACE INTO arquivo (nome) VALUES (?1)",
-        [&chave],
+        [chave],
     )?;
-    tx.execute("DELETE FROM config WHERE arquivo = ?1", [&chave])?;
+    con.execute("DELETE FROM config WHERE arquivo = ?1", [chave])?;
+    let mut inserir = con.prepare(
+        "INSERT OR REPLACE INTO config (arquivo, secao, opcao, valor) VALUES (?1, ?2, ?3, ?4)",
+    )?;
     for secao in ini.secoes() {
         for (opcao, valor) in ini.itens(secao) {
-            tx.execute(
-                "INSERT OR REPLACE INTO config (arquivo, secao, opcao, valor) VALUES (?1, ?2, ?3, ?4)",
-                params![chave, secao, opcao, valor.trim()],
-            )?;
+            inserir.execute(params![chave, secao, opcao, valor.trim()])?;
         }
     }
-    tx.commit()?;
     Ok(())
 }
 
 pub fn delete_ini(caminho: &str) -> Res<()> {
     let chave = caminhos::chave_logica(caminho);
-    let con = conn()?;
-    con.execute("DELETE FROM config WHERE arquivo = ?1", [&chave])?;
-    con.execute("DELETE FROM arquivo WHERE nome = ?1", [&chave])?;
+    let mut con = conn()?;
+    let tx = con.transaction()?;
+    tx.execute("DELETE FROM config WHERE arquivo = ?1", [&chave])?;
+    tx.execute("DELETE FROM arquivo WHERE nome = ?1", [&chave])?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -461,8 +640,15 @@ fn prefixo(caminho: &str) -> String {
 /// Remove TODAS as chaves (configs e contadores) sob um diretório lógico — usado ao excluir
 /// prestador/cliente.
 pub fn delete_prefix(caminho: &str) -> Res<()> {
+    let mut con = conn()?;
+    let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    delete_prefix_em(&tx, caminho)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn delete_prefix_em(con: &Connection, caminho: &str) -> Res<()> {
     let padrao = like(&format!("{}%", prefixo(caminho)));
-    let con = conn()?;
     con.execute(
         "DELETE FROM config WHERE arquivo LIKE ?1 ESCAPE '\\'",
         [&padrao],
@@ -481,32 +667,37 @@ pub fn delete_prefix(caminho: &str) -> Res<()> {
 /// Move todas as chaves (configs e contadores) de um diretório lógico para outro — usado
 /// quando o documento do cliente é editado (a chave muda de nome).
 pub fn rename_prefix(antigo: &str, novo: &str) -> Res<()> {
+    let mut con = conn()?;
+    let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    rename_prefix_em(&tx, antigo, novo)?;
+    tx.commit()?;
+    Ok(())
+}
+
+pub(crate) fn rename_prefix_em(con: &Connection, antigo: &str, novo: &str) -> Res<()> {
     let (op, np) = (prefixo(antigo), prefixo(novo));
     if op == np {
         return Ok(());
     }
-    let mut con = conn()?;
-    let tx = con.transaction()?;
     for (tabela, coluna) in [
         ("arquivo", "nome"),
         ("config", "arquivo"),
         ("contador", "arquivo"),
     ] {
         let chaves: Vec<String> = {
-            let mut st = tx.prepare(&format!(
+            let mut st = con.prepare(&format!(
                 "SELECT DISTINCT {coluna} FROM {tabela} WHERE {coluna} LIKE ?1 ESCAPE '\\'"
             ))?;
             let linhas = st.query_map([like(&format!("{op}%"))], |r| r.get::<_, String>(0))?;
             linhas.collect::<Result<_, _>>()?
         };
         for antiga in chaves {
-            tx.execute(
+            con.execute(
                 &format!("UPDATE {tabela} SET {coluna} = ?1 WHERE {coluna} = ?2"),
                 params![format!("{np}{}", &antiga[op.len()..]), antiga],
             )?;
         }
     }
-    tx.commit()?;
     Ok(())
 }
 
@@ -556,12 +747,42 @@ pub fn read_option_many(
     Ok(out)
 }
 
+/// Retorna cada arquivo e, quando presente, o valor da opção pedida.
+pub(crate) fn listar_com_opcao(
+    con: &Connection,
+    caminho: &str,
+    sufixo: &str,
+    secao: &str,
+    opcao: &str,
+) -> Res<Vec<(String, String)>> {
+    let mut st = con.prepare(
+        "SELECT a.nome, coalesce(c.valor, '') FROM arquivo a
+         LEFT JOIN config c ON c.arquivo = a.nome AND c.secao = ?2 AND c.opcao = ?3
+         WHERE a.nome LIKE ?1 ESCAPE '\\' ORDER BY a.nome",
+    )?;
+    let linhas = st.query_map(
+        params![like(&format!("{}%", prefixo(caminho))), secao, opcao],
+        |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+    )?;
+    let mut saida = Vec::new();
+    for linha in linhas {
+        let (chave, valor) = linha?;
+        if chave.ends_with(sufixo) {
+            saida.push((chave, valor));
+        }
+    }
+    Ok(saida)
+}
+
 // ------------------------------------------------------------------------------- //
 // Contadores de numeração
 // ------------------------------------------------------------------------------- //
 /// Valor do contador, ou None se ele ainda não existe no banco.
 pub fn get_contador(caminho: &str) -> Res<Option<i64>> {
-    let con = conn()?;
+    get_contador_em(&conn()?, caminho)
+}
+
+pub(crate) fn get_contador_em(con: &Connection, caminho: &str) -> Res<Option<i64>> {
     let v: Option<String> = con
         .query_row(
             "SELECT valor FROM contador WHERE arquivo = ?1",
@@ -580,7 +801,10 @@ pub fn get_contador(caminho: &str) -> Res<Option<i64>> {
 }
 
 pub fn set_contador(caminho: &str, valor: i64) -> Res<()> {
-    let con = conn()?;
+    set_contador_em(&conn()?, caminho, valor)
+}
+
+pub(crate) fn set_contador_em(con: &Connection, caminho: &str, valor: i64) -> Res<()> {
     con.execute(
         "INSERT OR REPLACE INTO contador (arquivo, valor) VALUES (?1, ?2)",
         params![caminhos::chave_logica(caminho), valor.to_string()],
@@ -600,9 +824,10 @@ pub(crate) fn reservar_contador_em(con: &Connection, caminho: &str, valor: i64) 
 }
 
 pub fn ensure_contador(caminho: &str, padrao: i64) -> Res<()> {
-    if get_contador(caminho)?.is_none() {
-        set_contador(caminho, padrao)?;
-    }
+    conn()?.execute(
+        "INSERT INTO contador (arquivo, valor) VALUES (?1, ?2) ON CONFLICT(arquivo) DO NOTHING",
+        params![caminhos::chave_logica(caminho), padrao.to_string()],
+    )?;
     Ok(())
 }
 

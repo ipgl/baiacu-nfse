@@ -47,7 +47,7 @@ fn tabela(arquivo: &str) -> Value {
 
 /// Onde ficam as tabelas baixadas pelo botão.
 pub fn pasta_tabelas() -> PathBuf {
-    crate::registro::pasta_logs().join("tabelas")
+    crate::registro::pasta_logs_dados().join("tabelas")
 }
 
 /// A tabela baixada (se existir e tiver ao menos `minimo` itens em `chave`) ou a de configs/.

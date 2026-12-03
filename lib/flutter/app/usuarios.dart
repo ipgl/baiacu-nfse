@@ -219,7 +219,6 @@ void abrirUsuarios(App app) {
   d = Dialogo(
     titulo: (_) => app.tituloComX('Usuários'),
     largura: 742,
-    alinhamentoAcoes: MainAxisAlignment.start,
     conteudo: (_) {
       final total = lista.length;
       final paginas = total == 0 ? 1 : ((total + _porPagina - 1) ~/ _porPagina);
@@ -316,27 +315,21 @@ void abrirUsuarios(App app) {
         ),
       );
     },
+    // Um em cada canto, à mesma distância da borda do cartão.
+    acaoEsquerda: app.usuario.nivel == 4
+        ? (_) => Botao.contorno(
+            'Permissões de nível',
+            icone: Icons.admin_panel_settings,
+            aoClicar: () => abrirPermissoesNivel(app),
+            idLayout: 'Usuarios.botaoPermissoesDeNivel',
+          )
+        : null,
     acoes: (_) => [
-      SizedBox(
-        width: 710,
-        child: Row(
-          children: [
-            if (app.usuario.nivel == 4)
-              Botao.contorno(
-                'Permissões de nível',
-                icone: Icons.admin_panel_settings,
-                aoClicar: () => abrirPermissoesNivel(app),
-                idLayout: 'Usuarios.botaoPermissoesDeNivel',
-              ),
-            const Spacer(),
-            Botao(
-              'Adicionar usuário',
-              icone: Icons.person_add,
-              aoClicar: () => _novoUsuario(app, recarregar),
-              idLayout: 'Usuarios.botaoAdicionarUsuario',
-            ),
-          ],
-        ),
+      Botao(
+        'Adicionar usuário',
+        icone: Icons.person_add,
+        aoClicar: () => _novoUsuario(app, recarregar),
+        idLayout: 'Usuarios.botaoAdicionarUsuario',
       ),
     ],
     idLayout: 'Janela.usuarios.Dialogo.1',

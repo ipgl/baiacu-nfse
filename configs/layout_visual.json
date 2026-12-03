@@ -491,6 +491,18 @@
     },
     "Lotes.adicionar.painelClientes": {
       "largura": 453.59999999999985
+    },
+    "Cartao.acesso_servidor.configuracoes": {
+      "largura": 710.0
+    },
+    "Grupo.acesso_servidor.col.configuracoes": {
+      "largura": 646.0
+    },
+    "Botao.acesso_servidor.conectar": {
+      "altura": 36.0
+    },
+    "Botao.acesso_servidor.voltarConfiguracoes": {
+      "altura": 36.0
     }
   }
 }

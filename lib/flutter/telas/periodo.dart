@@ -485,7 +485,7 @@ void _abrirCalendario(
               contentPadding: EdgeInsets.zero,
               mouseCursor: SystemMouseCursors.click,
               controlAffinity: ListTileControlAffinity.leading,
-              title: const Text('Replicar para as outras linhas'),
+              title: const Tx('Replicar para as outras linhas', idLayout: 'Texto.periodo.replicarParaAsOutrasLinhas'),
               value: replicar,
               onChanged: (v) {
                 replicar = v ?? false;

@@ -211,6 +211,9 @@ pub fn fazer(destino: &str, partes: &[String]) -> Res<Value> {
 
 /// Grava, confere e publica o backup, avisando o progresso real de cópia e verificação.
 pub fn fazer_acompanhando(destino: &str, partes: &[String], avisar: &dyn Fn(&Value)) -> Res<Value> {
+    let captura = ACESSO.try_write()
+        .map_err(|_| erro("Há operações em andamento. Aguarde para fazer o backup."))?;
+    verificar_recuperacao()?;
     let _trava = TRAVA_BACKUP
         .try_lock()
         .map_err(|_| erro("Já existe um backup em andamento."))?;
@@ -312,6 +315,7 @@ pub fn fazer_acompanhando(destino: &str, partes: &[String], avisar: &dyn Fn(&Val
         );
         zf.write_all(texto.as_bytes())?;
         zf.finish().map_err(zip_erro)?.sync_all()?;
+        drop(captura);
         // relê e confere (CRC) antes de valer
         let mut lido = ZipArchive::new(caminhos::arquivo_usuario(|| std::fs::File::open(&tmp))?).map_err(zip_erro)?;
         let total_verificacao = (0..lido.len())
@@ -632,6 +636,23 @@ fn limpar_preparacao(pasta: &Path) {
             limpar(&a.novo(pasta));
         }
     }
+}
+
+/// Troca dados.db e dados.key juntos, pelo mesmo diário da restauração. `preparar` grava os dois
+/// arquivos novos nos caminhos que recebe; se o processo cair no meio da troca, os dois voltam ao
+/// que eram na próxima abertura. Nunca fica um banco novo com o arquivo de acesso antigo (aí
+/// nenhuma senha de usuário abriria o banco).
+pub(crate) fn trocar_dados_e_acesso(preparar: impl FnOnce(&Path, &Path) -> Res<()>) -> Res<()> {
+    use ArquivoRestaurado::{Acesso, Dados};
+    let _trava = TRAVA_BACKUP
+        .try_lock()
+        .map_err(|_| erro("Já existe um backup ou uma restauração em andamento."))?;
+    verificar_recuperacao()?;
+    let pasta = caminhos::raiz().join("database");
+    let resultado = preparar(&Dados.novo(&pasta), &Acesso.novo(&pasta))
+        .and_then(|()| trocar_bancos(&pasta, &[Dados, Acesso]));
+    limpar_preparacao(&pasta);
+    resultado
 }
 
 pub(crate) fn restaurar_banco_dados(origem: &Path, senha_mestra: &str) -> Res<()> {

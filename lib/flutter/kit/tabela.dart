@@ -352,12 +352,11 @@ class CelulasProntas {
 // --------------------------------------------------------------------------- //
 /// Monta a tabela com as linhas de [primeira] a [ultima] (inclusive; vazia se ultima <
 /// primeira). Cada linha leva a chave que [chave] dá ao índice dela.
-typedef MontarTabela =
-    DataTable Function(
-      int primeira,
-      int ultima,
-      LocalKey Function(int indice) chave,
-    );
+typedef MontarTabela = DataTable Function(
+  int primeira,
+  int ultima,
+  LocalKey Function(int indice) chave,
+);
 
 /// A `DataTable` de uma tela de lista (dentro da rolagem vertical da tela), montada só na
 /// faixa de linhas que está à vista — mais uma sobra em cima e embaixo. O que fica de fora
@@ -550,11 +549,19 @@ class _TabelaPreguicosaState extends State<TabelaPreguicosa> {
   }
 }
 
-const _botaoDaLinha = ButtonStyle(
+const _botaoDaLinha = estiloBotaoDaLinha;
+
+/// Botão de ícone numa linha de lista ou tabela: quadrado de [Medida.botaoDaLinha], ícone de
+/// [Medida.iconeDaLinha] e o halo de hover redondo e centralizado. Use com `BotaoIcone(estilo:)`
+/// sempre que o botão tiver largura/altura própria; sem ele, o preenchimento padrão do
+/// IconButton desloca o halo para fora do centro.
+const estiloBotaoDaLinha = ButtonStyle(
   fixedSize: WidgetStatePropertyAll<Size?>(Size.square(Medida.botaoDaLinha)),
   minimumSize: WidgetStatePropertyAll<Size?>(Size.zero),
   padding: WidgetStatePropertyAll<EdgeInsetsGeometry?>(EdgeInsets.zero),
   iconSize: WidgetStatePropertyAll<double?>(Medida.iconeDaLinha),
+  shape: WidgetStatePropertyAll<OutlinedBorder?>(CircleBorder()),
+  alignment: Alignment.center,
   tapTargetSize: MaterialTapTargetSize.shrinkWrap,
   visualDensity: VisualDensity.standard,
 );
@@ -578,8 +585,8 @@ class MenuMais extends StatelessWidget {
         iconSize: Medida.iconeDaLinha,
         clipBehavior: Clip.antiAlias,
         onSelected: (_) {},
-        onCanceled: () {},
-        onOpened: () {},
+        onCanceled: () => Trilha.agendar(),
+        onOpened: () => Trilha.acao(context, 'abriu o menu "Mais ações"'),
         itemBuilder: (context) => itens(),
       ),
     ),

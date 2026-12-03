@@ -26,6 +26,7 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart';
 
 import 'formatos.dart';
+import '../trilha.dart';
 
 const double _kDefaultHorizontalPadding = 12.0;
 const double _kInputStartGap = 4.0;
@@ -108,8 +109,11 @@ class MenuSuspenso extends StatefulWidget {
     required this.entries,
     this.emptyActionLabel,
     this.onEmptyAction,
+    this.nomeNaTrilha,
   });
 
+  /// Como a lista aparece no log quando abre ou fecha (ver trilha.dart).
+  final String? nomeNaTrilha;
   final String? emptyActionLabel;
   final VoidCallback? onEmptyAction;
   final bool enabled;
@@ -490,6 +494,11 @@ class _MenuSuspensoState extends State<MenuSuspenso> {
     MenuController controller, {
     bool focusForKeyboard = true,
   }) {
+    final nome = widget.nomeNaTrilha ?? 'sem rótulo';
+    Trilha.acao(
+      context,
+      controller.isOpen ? 'fechou a lista "$nome"' : 'abriu a lista "$nome"',
+    );
     if (controller.isOpen) {
       currentHighlight = null;
       controller.close();

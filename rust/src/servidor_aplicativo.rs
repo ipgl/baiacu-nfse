@@ -1,0 +1,493 @@
+//! Operações compartilhadas com o aplicativo. Caminhos da estação são tratados
+//! no cliente e só o conteúdo autorizado atravessa a conexão.
+use std::{
+    collections::HashSet,
+    fs,
+    io::Read,
+    path::Path,
+    sync::{Mutex, PoisonError},
+};
+
+use base64::{Engine as _, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+
+use crate::{
+    despacho,
+    erro::{Erro, Res},
+    permissoes,
+};
+
+const LIMITE_ARQUIVO: usize = 32 * 1024 * 1024;
+
+/// Prestador e ambiente sendo sincronizados agora (por um computador ou pela rodada
+/// automática). Dois pedidos do mesmo par não consultam o ADN ao mesmo tempo.
+static SINCRONIZANDO: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+
+/// Pares reservados para uma sincronização; saem da lista quando ela termina.
+pub(super) struct Sincronizacao(Vec<(String, String)>);
+
+impl Drop for Sincronizacao {
+    fn drop(&mut self) {
+        let mut lista = SINCRONIZANDO.lock().unwrap_or_else(PoisonError::into_inner);
+        lista.retain(|par| !self.0.contains(par));
+    }
+}
+
+/// Reserva os pares. `todos`: só reserva se nenhum estiver em andamento (pedido de um
+/// computador); senão reserva os que estiverem livres (rodada automática).
+pub(super) fn reservar_sincronizacao(pares: &[(String, String)], todos: bool) -> Option<Sincronizacao> {
+    let mut lista = SINCRONIZANDO.lock().unwrap_or_else(PoisonError::into_inner);
+    let livres: Vec<(String, String)> = pares
+        .iter()
+        .filter(|par| !lista.contains(par))
+        .cloned()
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    if todos && livres.len() < pares.iter().collect::<HashSet<_>>().len() {
+        return None;
+    }
+    lista.extend(livres.iter().cloned());
+    Some(Sincronizacao(livres))
+}
+
+fn pares_de(args: &Value, metodo: &str) -> Vec<(String, String)> {
+    let par = |v: &Value| Some((v.get(0)?.as_str()?.to_owned(), v.get(1)?.as_str()?.to_owned()));
+    if metodo == "cofre.sincronizar" {
+        return [args["dono"].as_str().zip(args["amb"].as_str())]
+            .into_iter()
+            .flatten()
+            .map(|(d, a)| (d.to_owned(), a.to_owned()))
+            .collect();
+    }
+    args["pares"].as_array().map_or_else(Vec::new, |l| l.iter().filter_map(par).collect())
+}
+
+pub(crate) fn executar(sessao: u32, pedido: &Value, avisar: despacho::Avisar) -> Res<Value> {
+    let metodo = despacho::texto(pedido, "metodo")?;
+    let mut args = pedido
+        .get("parametros")
+        .cloned()
+        .filter(Value::is_object)
+        .ok_or_else(|| Erro::valor("Parâmetros inválidos."))?;
+    let operador = permissoes::operador_atual()?;
+
+    if metodo == "autorizar_local" {
+        let alvo = despacho::texto(&args, "metodo")?;
+        if !matches!(
+            alvo,
+            "atualizacao.configurar"
+                | "atualizacao.verificar"
+                | "atualizacao.baixar"
+                | "atualizacao.instalar"
+                | "atualizacao.pelo_instalador"
+                | "exportacao.zip_anexar"
+        ) {
+            return Err(Erro::valor("Operação local desconhecida."));
+        }
+        permissoes::checar_metodo(alvo, &args)?;
+        return Ok(json!({"ok": {"valor": null}}));
+    }
+
+    // Regras do painel do servidor: valem para todos os computadores.
+    let regras = crate::servidor_regras::atuais();
+    match metodo {
+        "servidor.regras" => return Ok(json!({"ok": {"valor": regras.json()}})),
+        "cofre.config" => {
+            return Ok(json!({"ok": {"valor": serde_json::to_value(regras.config_do_cofre())?}}));
+        }
+        "cofre.salvar_config" => {
+            return Err(Erro::novo(
+                "ConfiguradoNoServidor",
+                "A sincronização do Cofre é configurada no Baiacu NFS-e Server.",
+            ));
+        }
+        "cofre.alvos" => {
+            let prestador = despacho::texto(&args, "prestador_em_uso")?;
+            permissoes::exigir_prestador_da_sessao(prestador)?;
+            let gravado = crate::cadastro::get_ambiente(prestador)?;
+            // Cada computador sincroniza o ambiente em que está, se o servidor não o fixou.
+            let em_uso = args["ambiente_em_uso"]
+                .as_str()
+                .filter(|a| !regras.ambiente_fixo && crate::cadastro::ambiente_rotulo(a).is_some())
+                .unwrap_or(&gravado);
+            let pares: Vec<[String; 2]> = crate::cofre::ambientes_de(&regras.config_do_cofre(), em_uso)
+                .into_iter()
+                .map(|amb| [prestador.to_owned(), amb])
+                .collect();
+            return Ok(json!({"ok": {"valor": pares}}));
+        }
+        "emissao.conferir_numeracao" if regras.ambiente_fixo && args["aplicar"] == true => {
+            return Err(Erro::novo(
+                "AmbienteFixo",
+                "O servidor mantém ambiente, série e número iguais em todos os computadores.",
+            ));
+        }
+        "cadastro.set_ambiente" | "cadastro.salvar_numeracao" | "cadastro.set_serie" | "cadastro.set_proximo_dps"
+            if regras.ambiente_fixo =>
+        {
+            return Err(Erro::novo(
+                "AmbienteFixo",
+                "O servidor mantém ambiente, série e número iguais em todos os computadores.",
+            ));
+        }
+        _ => {}
+    }
+    let mut _sincronizacao = None;
+    if matches!(metodo, "cofre.sincronizar" | "cofre.sincronizar_varios") {
+        if !regras.sincronizacao_manual {
+            return Err(Erro::novo(
+                "SincronizacaoDesativada",
+                "A sincronização do Cofre pelos computadores está desativada no servidor.",
+            ));
+        }
+        // O servidor decide: consulta recente não se repete (ver cofre::sincronizar).
+        if let Some(a) = args.as_object_mut() {
+            a.remove("forcar");
+        }
+        let pares = pares_de(&args, metodo);
+        match reservar_sincronizacao(&pares, true) {
+            Some(reserva) => _sincronizacao = Some(reserva),
+            None if metodo == "cofre.sincronizar_varios" => {
+                return Ok(json!({"ok": {"valor": {
+                    "feitos": [], "erros": [], "recentes": 0, "sem_rede": "", "cancelado": false,
+                    "novas": 0, "emitidas": 0, "recebidas": 0, "outras": 0, "eventos": 0,
+                    "quarentena": 0, "limite": false, "em_andamento": true,
+                }}}));
+            }
+            None => {
+                return Err(Erro::novo(
+                    "CofreEmAndamento",
+                    "O servidor já está sincronizando este prestador. Tente de novo em instantes.",
+                ));
+            }
+        }
+    }
+    if matches!(
+        metodo,
+        "emissao.enqueue_pendente" | "emissao.arquivar_dps_descartada"
+    ) {
+        let prestador = despacho::texto(&args, "prestador")?.to_owned();
+        let exc = args["exc"]
+            .as_object_mut()
+            .ok_or_else(|| Erro::valor("Informe a transmissão pendente."))?;
+        let recibo = exc
+            .remove("_recibo_servidor")
+            .and_then(|r| r.as_str().and_then(|s| hex::decode(s).ok()));
+        let esperado = recibo_pendencia(sessao, &prestador, &args["exc"])?;
+        if !recibo
+            .as_deref()
+            .is_some_and(|r| r.len() == esperado.len() && openssl::memcmp::eq(r, &esperado))
+        {
+            return Err(Erro::valor(
+                "Esta transmissão pendente não pertence à sessão ativa.",
+            ));
+        }
+    }
+
+    let entrada = match metodo {
+        "cadastro.create_prestador_com_certificado"
+        | "cadastro.import_certificate"
+        | "cadastro.import_certificate_procurador" => Some(("caminho", "certificado.pfx")),
+        "clientes.previa_importacao" | "clientes.importar_planilha" => {
+            Some(("origem", "clientes.xlsx"))
+        }
+        _ => None,
+    };
+    let destino = match metodo {
+        "clientes.modelo_planilha" | "clientes.exportar_planilha" | "exportacao.xlsx" => {
+            Some("exportacao.xlsx")
+        }
+        "exportacao.csv" => Some("exportacao.csv"),
+        "exportacao.pdf" => Some("exportacao.pdf"),
+        "exportacao.xmls_zip"
+        | "exportacao.cofre_zip"
+        | "exportacao.lotes_zip"
+        | "backup.fazer"
+        | "registro.exportar_suporte" => Some("exportacao.zip"),
+        _ => None,
+    };
+
+    if metodo == "usuarios.criar" && args["criado_por"].is_null() {
+        return Err(Erro::valor("Informe o usuário responsável pelo cadastro."));
+    }
+    if matches!(metodo, "backup.fazer" | "registro.exportar_suporte") {
+        if !operador.is_master() {
+            return Err(Erro::novo(
+                "PermissaoNegada",
+                "Esta ação exige um usuário nível 4.",
+            ));
+        }
+    }
+    if entrada.is_none() && destino.is_none() && !permitido(metodo) {
+        return Err(Erro::novo(
+            "OperacaoIndisponivel",
+            "Esta operação precisa ser feita no Baiacu instalado no servidor.",
+        ));
+    }
+    if regras.ambiente_fixo && matches!(metodo, "emissao.emitir" | "lotes.iniciar") {
+        conferir_ambiente(&args)?;
+    }
+
+    let pasta = if entrada.is_some() || destino.is_some() {
+        Some(
+            tempfile::Builder::new()
+                .prefix("baiacu-arquivo-")
+                .tempdir()?,
+        )
+    } else {
+        None
+    };
+    if let Some(((campo, nome), pasta)) = entrada.zip(pasta.as_ref()) {
+        let dados = STANDARD
+            .decode(despacho::texto(pedido, "arquivo")?)
+            .map_err(|_| Erro::valor("O arquivo enviado é inválido."))?;
+        let local = pasta.path().join(nome);
+        fs::write(&local, dados)?;
+        args[campo] = caminho_json(&local);
+    }
+    let saida = destino
+        .zip(pasta.as_ref())
+        .map(|(nome, p)| p.path().join(nome));
+    if let Some(local) = &saida {
+        args["destino"] = caminho_json(local);
+    }
+
+    let mut valor = despacho::chamar_servidor(metodo, &args, avisar);
+    if valor.get("erro").is_some() {
+        if let Some(dados) = valor["erro"]["dados"].as_object_mut() {
+            dados.remove("log_path");
+        }
+        if valor["erro"]["tipo"] == "TransmissionPending"
+            && let Some(prestador) = args["prestador"].as_str()
+        {
+            let dados = &mut valor["erro"]["dados"];
+            if dados.is_object() {
+                let recibo = recibo_pendencia(sessao, prestador, dados)?;
+                dados["_recibo_servidor"] = json!(hex::encode(recibo));
+            }
+        }
+        let erro = &valor["erro"];
+        // O tipo e os dados de uma decisão de transmissão fazem parte do protocolo.
+        return Ok(json!({"erro": erro}));
+    }
+    let valor = &valor["ok"];
+    let arquivo = if let Some(local) = saida {
+        local.is_file().then(|| ler_arquivo(&local)).transpose()?
+    } else if metodo == "cofre.gerar_danfse" {
+        let caminho = valor
+            .as_str()
+            .ok_or_else(|| Erro::runtime("A DANFSe não foi gerada."))?;
+        Some(ler_arquivo(Path::new(caminho))?)
+    } else {
+        None
+    };
+    let valor = if metodo == "cofre.gerar_danfse" {
+        Value::Null
+    } else {
+        valor.clone()
+    };
+    Ok(json!({"ok": {"valor": valor, "arquivo": arquivo}}))
+}
+
+/// Com o ambiente fixado no servidor, a emissão só segue no ambiente gravado nele (a tela pode
+/// ter lido o ambiente antes de o administrador fixá-lo).
+fn conferir_ambiente(args: &Value) -> Res<()> {
+    let prestador = despacho::texto(args, "prestador")?;
+    let pedido = despacho::texto(args, "ambiente")?;
+    permissoes::exigir_prestador_da_sessao(prestador)?;
+    let atual = crate::cadastro::get_ambiente(prestador)?;
+    if pedido == atual {
+        return Ok(());
+    }
+    let nome = crate::cadastro::ambiente_rotulo(&atual).unwrap_or("outro ambiente");
+    Err(Erro::novo(
+        "AmbienteAlterado",
+        format!("O servidor fixou o ambiente de emissão deste prestador em {nome}. Confira e emita de novo."),
+    )
+    .com_dados(json!({"ambiente": atual})))
+}
+
+fn recibo_pendencia(sessao: u32, prestador: &str, dados: &Value) -> Res<Vec<u8>> {
+    use openssl::{hash::MessageDigest, pkey::PKey, sign::Signer};
+    static CHAVE: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
+    let autenticar = || -> Result<Vec<u8>, openssl::error::ErrorStack> {
+        let chave = PKey::hmac(CHAVE.get_or_init(|| crate::chaves::aleatorio(32)))?;
+        let mut recibo = Signer::new(MessageDigest::sha256(), &chave)?;
+        recibo.update(json!([sessao, prestador, dados]).to_string().as_bytes())?;
+        recibo.sign_to_vec()
+    };
+    autenticar().map_err(|_| Erro::runtime("Não foi possível verificar a transmissão pendente."))
+}
+
+fn caminho_json(caminho: &Path) -> Value {
+    json!(caminho.to_string_lossy())
+}
+
+fn ler_arquivo(caminho: &Path) -> Res<String> {
+    let mut dados = Vec::new();
+    fs::File::open(caminho)?
+        .take(LIMITE_ARQUIVO as u64 + 1)
+        .read_to_end(&mut dados)?;
+    if dados.len() > LIMITE_ARQUIVO {
+        return Err(Erro::valor(
+            "O arquivo excede 32 MB, limite de recebimento do servidor.",
+        ));
+    }
+    Ok(STANDARD.encode(dados))
+}
+
+fn permitido(metodo: &str) -> bool {
+    matches!(
+        metodo,
+        "dashboard.resumo"
+            | "permissoes.carregar"
+            | "permissoes.validar"
+            | "permissoes.salvar"
+            | "permissoes.preparar_autorizacao"
+            | "permissoes.confirmar_autorizacao"
+            | "permissoes.cancelar_autorizacao"
+            | "permissoes.limpar_autorizacoes"
+            | "banco.destrancado"
+            | "registro.registrar"
+            | "registro.situacao"
+            | "registro.nivel"
+            | "registro.sincronizar"
+            | "registros.consultar"
+            | "backup.nome_sugerido"
+            | "backup.tamanhos"
+            | "backup.em_andamento"
+            | "catalogo.atualizar_tabelas"
+            | "catalogo.situacao_tabelas"
+            | "catalogo.recarregar"
+            | "cadastro.list_prestadores"
+            | "cadastro.list_prestadores_para_vincular"
+            | "cadastro.ultimo_prestador"
+            | "cadastro.guardar_ultimo_prestador"
+            | "cadastro.get_prestador_form"
+            | "cadastro.save_prestador_form"
+            | "cadastro.create_prestador"
+            | "cadastro.delete_prestador"
+            | "cadastro.active_cert"
+            | "cadastro.cert_info"
+            | "cadastro.cert_subject"
+            | "cadastro.cert_proprio"
+            | "cadastro.cert_da_emissao"
+            | "cadastro.tem_senha_do_certificado"
+            | "cadastro.delete_certificate"
+            | "cadastro.list_certificados"
+            | "cadastro.list_procuradores"
+            | "cadastro.procuradores_info"
+            | "cadastro.read_tributos"
+            | "cadastro.save_tributos"
+            | "cadastro.tributos_faltando"
+            | "cadastro.list_tomadores"
+            | "cadastro.get_tomador_form"
+            | "cadastro.save_tomador_form"
+            | "cadastro.delete_tomador"
+            | "cadastro.tomador_cadastrado"
+            | "cadastro.tomadores_grupos"
+            | "cadastro.get_tomador_grupo"
+            | "cadastro.set_tomador_grupo"
+            | "cadastro.contatos_tomadores"
+            | "cadastro.ultimas_nfse_clientes"
+            | "cadastro.list_servicos"
+            | "cadastro.get_servico"
+            | "cadastro.save_servico"
+            | "cadastro.delete_servico"
+            | "cadastro.formularios_servicos"
+            | "cadastro.list_grupos"
+            | "cadastro.add_grupo"
+            | "cadastro.rename_grupo"
+            | "cadastro.remove_grupo"
+            | "cadastro.rtc_required"
+            | "cadastro.servico_validate"
+            | "cadastro.get_ambiente"
+            | "cadastro.set_ambiente"
+            | "cadastro.get_serie"
+            | "cadastro.get_proximo_dps"
+            | "cadastro.salvar_numeracao"
+            | "consulta.cep"
+            | "consulta.cnpj"
+            | "consulta.page_nfse_index"
+            | "consulta.count_nfse_index"
+            | "usuarios.codigo_proprio"
+            | "usuarios.definir_codigo_proprio"
+            | "usuarios.conferir_codigo"
+            | "usuarios.criar"
+            | "usuarios.listar"
+            | "usuarios.excluir"
+            | "usuarios.definir_ativo"
+            | "usuarios.promover"
+            | "usuarios.rebaixar"
+            | "usuarios.redefinir_codigo"
+            | "usuarios.redefinir_senha"
+            | "usuarios.trocar_propria_senha"
+            | "usuarios.prestadores_permitidos"
+            | "usuarios.prestadores_vinculados"
+            | "usuarios.vincular_prestador"
+            | "usuarios.desvincular_prestador"
+            | "usuarios.get_foto"
+            | "usuarios.set_foto"
+            | "usuarios.set_foto_rgba"
+            | "cofre.alvos"
+            | "cofre.ambientes_de"
+            | "cofre.config"
+            | "cofre.salvar_config"
+            | "cofre.existe"
+            | "cofre.listar"
+            | "cofre.resumo"
+            | "cofre.intervalos"
+            | "cofre.gerar_danfse"
+            | "cofre.xml_da_nota"
+            | "cofre.xml_por_chave"
+            | "cofre.nota_por_id"
+            | "cofre.nota_por_chave"
+            | "cofre.eventos_da_nota"
+            | "cofre.rebuscar_xml"
+            | "cofre.substituicoes_pendentes"
+            | "cofre.reconciliar_substituicoes"
+            | "cofre.sincronizar"
+            | "cofre.sincronizar_varios"
+            | "cofre.ultima_automatica"
+            | "cofre.situacao_protecao"
+            | "cofre.recuperacoes"
+            | "exportacao.contar_cofre"
+            | "correio.get_settings"
+            | "correio.save_settings"
+            | "correio.testar"
+            | "correio.enviar_nfse"
+            | "emissao.preview"
+            | "emissao.enqueue_pendente"
+            | "emissao.arquivar_dps_descartada"
+            | "emissao.emitir"
+            | "emissao.cancelar_nfse"
+            | "emissao.cancelamento_status"
+            | "emissao.list_pendentes"
+            | "emissao.count_pendentes"
+            | "emissao.pendente_xml"
+            | "emissao.cancelar_pendente"
+            | "emissao.conferir_status_cancelado"
+            | "emissao.reenviar_pendente"
+            | "emissao.conferir_numeracao"
+            | "emissao.subst_pairs"
+            | "lotes.avisos_tributacao"
+            | "lotes.config_aviso"
+            | "lotes.salvar_aviso"
+            | "lotes.listar"
+            | "lotes.obter"
+            | "lotes.salvar"
+            | "lotes.excluir"
+            | "lotes.execucoes"
+            | "lotes.historico"
+            | "lotes.iniciar"
+            | "lotes.finalizar"
+            | "lotes.validar"
+            | "lotes.editar_linha"
+            | "lotes.remover_falha"
+            | "lotes.emitir_linha"
+            | "lotes.retransmitir"
+            | "lotes.repetido_intervalo"
+            | "nucleo.cancelar"
+    )
+}

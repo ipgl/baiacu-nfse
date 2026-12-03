@@ -1,4 +1,8 @@
-fn main() {
+fn main() -> std::io::Result<()> {
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        println!("cargo:rustc-link-lib=xml2");
+        return Ok(());
+    }
     // Bibliotecas do Windows de que o libcrypto estático depende.
     for lib in ["crypt32", "ws2_32", "user32", "advapi32", "bcrypt"] {
         println!("cargo:rustc-link-lib={lib}");
@@ -16,4 +20,40 @@ fn main() {
     );
     println!("cargo:rustc-link-search=native={}", libxml2.display());
     println!("cargo:rustc-link-lib=static=libxml2s");
+    if std::env::var_os("CARGO_FEATURE_SERVIDOR").is_some()
+        && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
+    {
+        incorporar_icone_servidor()?;
+    }
+    Ok(())
+}
+
+fn incorporar_icone_servidor() -> std::io::Result<()> {
+    use std::{env, io, path::PathBuf};
+
+    println!("cargo:rerun-if-changed=recursos/baiacu-servidor.rc");
+    println!("cargo:rerun-if-changed=recursos/baiacu-servidor.ico");
+    let alvo = env::var("TARGET").map_err(io::Error::other)?;
+    let destino =
+        PathBuf::from(env::var_os("OUT_DIR").ok_or_else(|| io::Error::other("OUT_DIR ausente."))?)
+            .join("baiacu-servidor.res");
+    let mut rc = find_msvc_tools::find(&alvo, "rc.exe").ok_or_else(|| {
+        io::Error::other("Compilador de recursos rc.exe não encontrado no Windows SDK.")
+    })?;
+    let status = rc
+        .current_dir("recursos")
+        .args(["/nologo", "/fo"])
+        .arg(&destino)
+        .arg("baiacu-servidor.rc")
+        .status()?;
+    if !status.success() {
+        return Err(io::Error::other(
+            "Falha ao incorporar o ícone do Baiacu NFS-e Server.",
+        ));
+    }
+    println!(
+        "cargo:rustc-link-arg-bin=baiacu-servidor={}",
+        destino.display()
+    );
+    Ok(())
 }

@@ -369,17 +369,17 @@ pub fn importar(prestador: &str, origem: &Path, atualizar: bool) -> Res<Value> {
             pulados += 1;
             continue;
         }
-        let existe = cadastro::tomador_cadastrado(prestador, &l.documento)?;
+        let atual = cadastro::tomador_versionado(prestador, &l.documento)?;
+        let existe = atual.is_some();
         if existe && !atualizar {
             pulados += 1;
             continue;
         }
-        let gravar = if existe {
-            mesclar(cadastro::get_tomador_form(prestador, &l.documento)?, form)
-        } else {
-            form
+        let (gravar, revisao) = match atual {
+            Some((atual, revisao)) => (mesclar(atual, form), Some(revisao)),
+            None => (form, None),
         };
-        match cadastro::save_tomador_form(prestador, &gravar) {
+        match cadastro::salvar_dados_tomador(prestador, &gravar, None, revisao.as_deref(), None) {
             Ok(_) if existe => atualizados += 1,
             Ok(_) => criados += 1,
             Err(e) => falhas.push(json!({"linha": l.numero, "erro": e.msg})),

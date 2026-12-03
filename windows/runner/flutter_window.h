@@ -16,7 +16,7 @@ class FlutterWindow : public Win32Window {
  public:
   // Creates a new FlutterWindow hosting a Flutter view running |project|.
   explicit FlutterWindow(const flutter::DartProject& project,
-                         bool oculta = false, StartupGuard* starting = nullptr);
+                         bool oculta = false, Instancia* instancia = nullptr);
   virtual ~FlutterWindow();
 
  protected:
@@ -37,7 +37,7 @@ class FlutterWindow : public Win32Window {
 
   // Conferencia de partida (NFSE_OCULTA): a janela nunca e mostrada.
   bool oculta_ = false;
-  StartupGuard* starting_ = nullptr;
+  Instancia* instancia_ = nullptr;
 
   // The Flutter instance hosted by this window.
   std::unique_ptr<flutter::FlutterViewController> flutter_controller_;

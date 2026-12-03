@@ -21,6 +21,7 @@ import 'ajuda.dart';
 import 'app.dart';
 import 'atualizacao.dart';
 import 'codigo_autorizacao.dart';
+import 'indicador_conexao_cliente.dart';
 import 'menu_usuario.dart';
 import 'prestador_novo.dart';
 import 'registros.dart';
@@ -53,6 +54,12 @@ class _CascaState extends State<Casca> {
   @override
   void initState() {
     super.initState();
+    // Sessão nova: as telas entram inteiras no log da primeira vez que aparecem.
+    Trilha.novaSessao();
+    Trilha.tela = App.nomesTelas[app.navAtual];
+    // O nível do log (e com ele a trilha) é conferido ao entrar e de tempos em tempos: no
+    // modo cliente, quem muda é o servidor.
+    unawaited(lerNivelDoLog());
     _semAnterior = app.semPrestador;
     app.tiqueCasca.addListener(_acessoMudou);
     // Com o programa já na tela e parado: o que as listas grandes (catálogos de serviço,
@@ -68,7 +75,16 @@ class _CascaState extends State<Casca> {
       }
 
       app.agendar(const Duration(seconds: 5), () => procurar(aoEntrar: true));
-      app.agendar(const Duration(seconds: 12), () => avisarModoAntigo(app));
+      void conferirNivel() {
+        unawaited(lerNivelDoLog());
+        app.agendar(const Duration(minutes: 5), conferirNivel);
+      }
+
+      app.agendar(const Duration(minutes: 5), conferirNivel);
+      app.agendar(
+        const Duration(seconds: 12),
+        () => oferecerConcluirAtualizacao(app),
+      );
       // Conta sem código de autorização (anterior a ele, ou o master recém-criado): convite.
       app.agendar(
         const Duration(milliseconds: 800),
@@ -83,13 +99,19 @@ class _CascaState extends State<Casca> {
             'dono': dono,
             'recuperar_envios': true,
           });
-          if (mounted && app.viva && dono == app.prestador &&
-              r is Map && (r['recuperadas'] as num? ?? 0) > 0) {
+          if (mounted &&
+              app.viva &&
+              dono == app.prestador &&
+              r is Map &&
+              (r['recuperadas'] as num? ?? 0) > 0) {
             app.refazerAvisoFila?.call();
             app.notasMudaram();
           }
         } catch (e) {
-          registrar('Conferência de substituições pendente: $e', nivel: 'warning');
+          registrar(
+            'Conferência de substituições pendente: $e',
+            nivel: 'warning',
+          );
         }
       }());
       chamar<Object?>('pdf.aquecer_danfse').catchError((Object _) => null);
@@ -131,57 +153,89 @@ class _CascaState extends State<Casca> {
           ),
         ),
         Positioned.fill(child: _CamadaDialogos(app: app)),
-        Positioned(left: 14, right: 14, bottom: 14, child: _Avisos(app: app)),
+        // Os avisos já vão para o log, cada um com o seu texto (app.toast).
+        Positioned(
+          left: 14,
+          right: 14,
+          bottom: 14,
+          child: ForaDaTrilha(child: _Avisos(app: app)),
+        ),
       ],
     );
   }
 
-  Widget _topo(List<Widget> filhos) => Ct(
-    padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
-    child: lin(filhos, idLayout: 'Grupo.casca.lin.1'),
+  Widget _topo(List<Widget> filhos) => SecaoNaTrilha(
+    chave: 'barra',
+    nome: 'Barra do programa',
+    child: Ct(
+      padding: const EdgeInsets.fromLTRB(16, 10, 16, 6),
+      child: lin(filhos, idLayout: 'Grupo.casca.lin.1'),
+    ),
   );
 
   Widget _comPrestador() => col(
     [
       _topo([
-        ListenableBuilder(
-          listenable: app.tiqueCasca,
-          builder: (context, _) => ListaSuspensa(
-            estado: app.ddPrestador,
-            rotulo: 'Prestador',
-            largura: TamanhosNavegacao.campoPrestador.largura!,
-            desabilitado: app.ddPrestadorTravado,
-            aoSelecionar: app.aoEscolherPrestador,
-            altura: TamanhosNavegacao.campoPrestador.altura,
-            idLayout: 'TamanhosNavegacao.campoPrestador',
+        Expanded(
+          child: lin(
+            [
+              Flexible(
+                child: ListenableBuilder(
+                  listenable: app.tiqueCasca,
+                  builder: (context, _) => ListaSuspensa(
+                    estado: app.ddPrestador,
+                    rotulo: 'Prestador',
+                    largura: TamanhosNavegacao.campoPrestador.largura!,
+                    desabilitado: app.ddPrestadorTravado,
+                    aoSelecionar: app.aoEscolherPrestador,
+                    altura: TamanhosNavegacao.campoPrestador.altura,
+                    idLayout: 'TamanhosNavegacao.campoPrestador',
+                  ),
+                ),
+              ),
+              BotaoIcone(
+                Icons.add_business,
+                dica: 'Adicionar prestador',
+                aoClicar: () => abrirNovoPrestador(app),
+                largura: TamanhosNavegacao.botaoAdicionarPrestador.largura,
+                altura: TamanhosNavegacao.botaoAdicionarPrestador.altura,
+                idLayout: 'TamanhosNavegacao.botaoAdicionarPrestador',
+              ),
+              BotaoIcone(
+                Icons.group,
+                dica: 'Usuários',
+                aoClicar: () => abrirUsuarios(app),
+                largura: TamanhosNavegacao.botaoUsuarios.largura,
+                altura: TamanhosNavegacao.botaoUsuarios.altura,
+                idLayout: 'TamanhosNavegacao.botaoUsuarios',
+              ),
+              if (app.semPrestador)
+                BotaoIcone(
+                  Icons.add_link,
+                  dica: 'Liberar prestadores',
+                  aoClicar: () => gerirPrestadores(app, app.usuario),
+                  idLayout: 'Casca.botaoLiberarPrestadores',
+                ),
+            ],
+            idLayout: 'Grupo.casca.prestadorTopo',
           ),
         ),
-        BotaoIcone(
-          Icons.add_business,
-          dica: 'Adicionar prestador',
-          aoClicar: () => abrirNovoPrestador(app),
-          largura: TamanhosNavegacao.botaoAdicionarPrestador.largura,
-          altura: TamanhosNavegacao.botaoAdicionarPrestador.altura,
-          idLayout: 'TamanhosNavegacao.botaoAdicionarPrestador',
-        ),
-        BotaoIcone(
-          Icons.group,
-          dica: 'Usuários',
-          aoClicar: () => abrirUsuarios(app),
-          largura: TamanhosNavegacao.botaoUsuarios.largura,
-          altura: TamanhosNavegacao.botaoUsuarios.altura,
-          idLayout: 'TamanhosNavegacao.botaoUsuarios',
-        ),
-        if (app.semPrestador)
-          BotaoIcone(
-            Icons.add_link,
-            dica: 'Liberar prestadores',
-            aoClicar: () => gerirPrestadores(app, app.usuario),
-            idLayout: 'Casca.botaoLiberarPrestadores',
-          ),
-        const Expanded(child: SizedBox()),
         BotaoAtualizacao(app: app),
-        BotaoRegistros(app: app),
+        if (app.sairDoServidor != null)
+          lin(
+            [
+              ListenableBuilder(
+                listenable: app.tiqueCasca,
+                builder: (_, _) =>
+                    IndicadorConexaoCliente(canal: Nucleo.servidor),
+              ),
+              BotaoRegistros(app: app),
+            ],
+            justa: true,
+            idLayout: 'Grupo.casca.registrosCliente',
+          )
+        else
+          BotaoRegistros(app: app),
         MenuUsuario(app: app),
       ]),
       ValueListenableBuilder<int>(
@@ -192,7 +246,11 @@ class _CascaState extends State<Casca> {
       Expanded(
         child: lin(
           [
-            _Trilho(app: app),
+            SecaoNaTrilha(
+              chave: 'trilho',
+              nome: 'Menu lateral',
+              child: _Trilho(app: app),
+            ),
             divisorVertical(largura: 1),
             Expanded(
               child: Ct(padding: const EdgeInsets.all(20), child: _telas),
@@ -209,6 +267,14 @@ class _CascaState extends State<Casca> {
 
   Widget _faixaAmbiente() {
     final producao = app.ambiente == ambProducao;
+    return SecaoNaTrilha(
+      chave: 'barra',
+      nome: 'Barra do programa',
+      child: _faixa(producao),
+    );
+  }
+
+  Widget _faixa(bool producao) {
     return Ct(
       padding: const EdgeInsets.fromLTRB(16, 10, 16, 10),
       cor: producao ? Colors.green.shade700 : Colors.red.shade700,
@@ -445,7 +511,7 @@ class _TrilhoState extends State<_Trilho> {
                     disabled: parado,
                     icon: rotulo == 'Emitir em Lote' && app.lotesPendentes > 0
                         ? Badge(
-                            label: const Text('1'),
+                            label: const Tx('1', idLayout: 'Texto.casca.1'),
                             backgroundColor: Colors.orange,
                             child: Icon(icone, color: Colors.orange),
                           )
@@ -453,18 +519,14 @@ class _TrilhoState extends State<_Trilho> {
                     selectedIcon:
                         rotulo == 'Emitir em Lote' && app.lotesPendentes > 0
                         ? Badge(
-                            label: const Text('1'),
+                            label: const Tx('1', idLayout: 'Texto.casca.1_'),
                             backgroundColor: Colors.orange,
                             child: Icon(iconeSel, color: Colors.orange),
                           )
                         : Icon(iconeSel),
-                    label: Text(
-                      rotulo,
-                      style:
-                          rotulo == 'Emitir em Lote' && app.lotesPendentes > 0
+                    label: Tx(rotulo, tema: (_) => rotulo == 'Emitir em Lote' && app.lotesPendentes > 0
                           ? const TextStyle(color: Colors.orange)
-                          : null,
-                    ),
+                          : null, idLayout: 'Texto.casca.texto524'),
                   ),
               ],
             ),
@@ -525,6 +587,7 @@ class _CamadaDialogos extends StatelessWidget {
       corpo = Gesto(
         cursor: SystemMouseCursors.basic,
         aoTocar: () {},
+        trilha: '',
         child: Ct(
           cor: Colors.black.withValues(alpha: 0.45),
           alinhar: Alignment.center,
@@ -551,6 +614,7 @@ class _CamadaDialogos extends StatelessWidget {
             child: Gesto(
               cursor: SystemMouseCursors.basic,
               aoTocar: app.fecharDialogo,
+              trilha: 'fora da janela (fecha a janela)',
               child: Ct(cor: Colors.black.withValues(alpha: 0.10)),
             ),
           ),

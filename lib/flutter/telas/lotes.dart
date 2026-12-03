@@ -353,7 +353,7 @@ class _TelaLotesState extends State<TelaLotes> {
             erro = null;
             d.atualizar();
           }
-        },
+        }, idLayout: 'Campo.lotes.nomeLote',
       ),
       acaoEsquerda: alvo == null
           ? null
@@ -382,7 +382,7 @@ class _TelaLotesState extends State<TelaLotes> {
       titulo: (_) => app.tituloComX('Excluir lote'),
       largura: 440,
       conteudo: (_) => Tx(
-        'Excluir o lote “${alvo['nome']}”? As emissões realizadas continuam no histórico.',
+        'Excluir o lote “${alvo['nome']}”? As emissões realizadas continuam no histórico.', idLayout: 'Texto.lotes.excluirLote',
       ),
       acaoEsquerda: (_) => Botao.contorno(
         'Excluir lote',
@@ -444,7 +444,7 @@ class _TelaLotesState extends State<TelaLotes> {
       titulo: (_) => textoTitulo('Cancelar edição do lote'),
       largura: 440,
       conteudo: (_) =>
-          const Tx('Descartar as alterações ainda não salvas neste lote?'),
+          const Tx('Descartar as alterações ainda não salvas neste lote?', idLayout: 'Texto.lotes.descartarAlteracoes'),
       acoes: (_) => [
         Botao.texto('Continuar editando', aoClicar: () => app.fecharEsta(d), idLayout: 'Lotes.botaoContinuarEditando'),
         Botao(
@@ -574,13 +574,13 @@ class _TelaLotesState extends State<TelaLotes> {
     final hover = hoverPadrao.resolve({WidgetState.hovered});
     Widget listaServicos() {
       final doc = cliente;
-      if (doc == null) return const Center(child: Tx('Selecione um cliente.'));
+      if (doc == null) return const Center(child: Tx('Selecione um cliente.', idLayout: 'Texto.lotes.selecioneCliente'));
       if (carregando.contains(doc)) return Center(child: anel(tamanho: 24));
-      if (falhas[doc] case final erro?) return Center(child: Tx(erro));
+      if (falhas[doc] case final erro?) return Center(child: Tx(erro, idLayout: 'Texto.lotes.erroServicos'));
       final servicos = catalogo[doc] ?? [];
       if (servicos.isEmpty) {
         return const Center(
-          child: Tx('Nenhum serviço cadastrado para este cliente.'),
+          child: Tx('Nenhum serviço cadastrado para este cliente.', idLayout: 'Texto.lotes.nenhumServico'),
         );
       }
       return ListView.builder(
@@ -682,7 +682,7 @@ class _TelaLotesState extends State<TelaLotes> {
                       Expanded(
                         child: clientes.isEmpty
                             ? const Center(
-                                child: Tx('Nenhum cliente encontrado.'),
+                                child: Tx('Nenhum cliente encontrado.', idLayout: 'Texto.lotes.nenhumCliente'),
                               )
                             : ListView.builder(
                                 itemCount: clientes.length,
@@ -949,29 +949,29 @@ class _TelaLotesState extends State<TelaLotes> {
       conteudo: (context) => col(
         [
           Tx(
-            'Deseja transmitir $notas do lote “${modelo['nome']}” em $ambiente?',
+            'Deseja transmitir $notas do lote “${modelo['nome']}” em $ambiente?', idLayout: 'Texto.lotes.confirmarTransmissao',
           ),
           if (avisos.isNotEmpty) ...[
             Tx(
               '${avisos.length == 1 ? '1 linha tem' : '${avisos.length} linhas têm'} combinação '
               'tributária (IBS/CBS) fora do Anexo VIII da NFS-e e pode ser recusada:',
               cor: Colors.orange.shade800,
-              peso: FontWeight.w600,
+              peso: FontWeight.w600, idLayout: 'Texto.lotes.avisosDasLinhas',
             ),
             for (final a in avisos.take(5))
               Tx(
                 '• ${a['tomador']} · ${a['servico']}: ${((a['avisos'] as List?) ?? const []).join(' ')}',
-                tam: Letra.apoio,
+                tam: Letra.apoio, idLayout: 'Texto.lotes.avisoDaLinha',
               ),
             if (avisos.length > 5)
-              Tx('… e mais ${avisos.length - 5}.', tam: Letra.apoio),
+              Tx('… e mais ${avisos.length - 5}.', tam: Letra.apoio, idLayout: 'Texto.lotes.maisAvisos'),
           ],
           if (repetido) ...[
             Tx(
               'Este lote já teve uma transmissão iniciada no intervalo configurado. '
               'Uma nova transmissão pode gerar notas em duplicidade.',
               cor: Theme.of(context).colorScheme.error,
-              peso: FontWeight.w600,
+              peso: FontWeight.w600, idLayout: 'Texto.lotes.transmissaoIniciada',
             ),
             CampoTexto(
               controle: palavra!,
@@ -980,7 +980,7 @@ class _TelaLotesState extends State<TelaLotes> {
               largura: 310,
               focoInicial: true,
               aoMudar: (_) => d.atualizar(),
-              aoEnviar: (_) => transmitir(),
+              aoEnviar: (_) => transmitir(), idLayout: 'Campo.lotes.palavraDeConfirmacao',
             ),
           ],
         ],
@@ -1056,6 +1056,8 @@ class _TelaLotesState extends State<TelaLotes> {
             lote == modelo &&
             app.ambiente == amb) {
           _confirmarEnvio(modelo, prest, amb, repetido: true);
+        } else if (app.usarAmbienteDoServidor(e, prest)) {
+          app.toast('$e');
         } else {
           app.toast('$e', erro: true);
         }
@@ -1224,7 +1226,7 @@ class _TelaLotesState extends State<TelaLotes> {
           titulo: (_) => textoTitulo('Replicar competência'),
           largura: 500,
           conteudo: (_) => Tx(
-            'Atualizar a competência de todas as linhas do lote para ${dataIsoParaBr(dataIso(data))}?',
+            'Atualizar a competência de todas as linhas do lote para ${dataIsoParaBr(dataIso(data))}?', idLayout: 'Texto.lotes.atualizarCompetencia',
           ),
           acoes: (_) => [
             Botao.texto('Cancelar', aoClicar: () => app.fecharEsta(d), idLayout: 'Lotes.botaoCancelar4'),
@@ -1251,7 +1253,7 @@ class _TelaLotesState extends State<TelaLotes> {
       titulo: (_) => textoTitulo('Excluir linha do lote'),
       largura: 480,
       conteudo: (_) => Tx(
-        'Excluir ${nomesClientes[linha['tomador']] ?? linha['tomador']} e o serviço ${linha['form']['nome'] ?? linha['servico']} deste lote?',
+        'Excluir ${nomesClientes[linha['tomador']] ?? linha['tomador']} e o serviço ${linha['form']['nome'] ?? linha['servico']} deste lote?', idLayout: 'Texto.lotes.excluirLinha',
       ),
       acoes: (_) => [
         Botao.texto('Cancelar', aoClicar: () => app.fecharEsta(d), idLayout: 'Lotes.botaoCancelar5'),
@@ -1387,7 +1389,7 @@ class _TelaLotesState extends State<TelaLotes> {
           buscar: false,
           idLayout: 'Lotes.listaRegistros',
         ),
-        const Tx('Relatório', peso: FontWeight.w600),
+        const Tx('Relatório', peso: FontWeight.w600, idLayout: 'Texto.lotes.relatorio'),
         lin(
           [
             for (final e in formatosExportacao.entries)
@@ -1408,7 +1410,7 @@ class _TelaLotesState extends State<TelaLotes> {
           quebra: true,
           espaco: 8,
         ),
-        const Tx('Documentos das notas emitidas', peso: FontWeight.w600),
+        const Tx('Documentos das notas emitidas', peso: FontWeight.w600, idLayout: 'Texto.lotes.documentos'),
         lin(
           [
             Marcar(
@@ -1547,7 +1549,7 @@ class _TelaLotesState extends State<TelaLotes> {
       titulo: (_) => textoTitulo('Importar / exportar lote'),
       largura: 440,
       conteudo: (_) =>
-          const Tx('Importe um lote do Baiacu ou exporte o lote selecionado.'),
+          const Tx('Importe um lote do Baiacu ou exporte o lote selecionado.', idLayout: 'Texto.lotes.importarExportar'),
       acaoEsquerda: (_) => Botao.texto(
         'Cancelar',
         aoClicar: () => app.fecharEsta(d),
@@ -1632,6 +1634,8 @@ class _TelaLotesState extends State<TelaLotes> {
       if (mounted) {
         await _historico();
         await atualizarExecucoes();
+        app.notasMudaram();
+        app.refazerAvisoFila?.call();
       }
       app.trabalhos--;
       if (mounted) setState(() => ocupado = false);
@@ -1668,22 +1672,23 @@ class _TelaLotesState extends State<TelaLotes> {
   void _confirmarTratamento({Map? linha}) {
     if (!_autorizarTratamento(() => _confirmarTratamento(linha: linha))) return;
     final remover = linha != null;
-    final titulo = remover
-        ? 'Remover linha da emissão'
-        : 'Finalizar o lote mesmo assim';
+    final titulo = remover ? 'Remover linha da emissão' : 'Concluir lote';
     late final Dialogo d;
     d = Dialogo(
       titulo: (_) => textoTitulo(titulo),
       largura: 540,
       conteudo: (_) => Tx(
         remover
-            ? 'A linha ficará riscada no registro e deixará de ser enviada por esta execução.'
-            : 'Concluir a execução com as pendências atuais? As linhas e o histórico continuarão visíveis.',
+            ? 'O Baiacu consulta a SEFIN se houver uma DPS pendente. '
+                'Se a nota já foi autorizada, ela será recuperada. '
+                'Se a DPS estiver sem nota, a linha ficará riscada e sairá do envio.'
+            : 'O Baiacu consulta as DPS pendentes na SEFIN e recupera as notas já autorizadas. '
+                'As demais linhas ficam riscadas e saem do envio.', idLayout: 'Texto.lotes.removerLinhas',
       ),
       acoes: (_) => [
         Botao.texto('Cancelar', aoClicar: () => app.fecharEsta(d), idLayout: 'Lotes.pendencia.botaoCancelar'),
         Botao(
-          remover ? 'Remover linha' : 'Finalizar lote',
+          remover ? 'Remover linha' : 'Concluir lote',
           aoClicar: () {
             app.fecharEsta(d);
             _alterarRegistro(
@@ -1692,6 +1697,391 @@ class _TelaLotesState extends State<TelaLotes> {
             );
           },
           idLayout: 'Lotes.pendencia.botaoConfirmar',
+        ),
+      ],
+    );
+    app.mostrarDialogo(d);
+  }
+
+  // ---- estorno das notas do registro --------------------------------------------------------- //
+  List<Map<String, dynamic>>? _estornaveisHistorico;
+  Map<String, dynamic>? _estornaveisExecucao;
+  List<Map<String, dynamic>> _estornaveis = const [];
+
+  /// As notas emitidas nas linhas do registro aberto que continuam ativas (uma por chave).
+  /// Refeitas só quando o registro ou o resultado das linhas muda, não a cada desenho.
+  List<Map<String, dynamic>> get _notasEstornaveis {
+    final atual = execucao;
+    if (atual == null || !vendoHistorico) return const [];
+    if (identical(_estornaveisHistorico, historico) &&
+        identical(_estornaveisExecucao, atual)) {
+      return _estornaveis;
+    }
+    final porLinha = <String, Map<String, dynamic>>{};
+    for (final h in historico) {
+      porLinha.putIfAbsent('${h['linha']}|${h['competencia']}', () => h);
+    }
+    final vistas = <String>{};
+    _estornaveis = [
+      for (final linha in (atual['linhas'] as List? ?? const []).cast<Map>())
+        if (porLinha['${linha['id']}|${linha['competencia']}'] case final h?)
+          if (h['estado'] == 'emitida' &&
+              h['cancelada'] != true &&
+              h['substituida'] != true &&
+              '${h['chave'] ?? ''}'.length == 50 &&
+              vistas.add('${h['chave']}'))
+            h,
+    ];
+    _estornaveisHistorico = historico;
+    _estornaveisExecucao = atual;
+    return _estornaveis;
+  }
+
+  /// O motivo da recusa na resposta da SEFIN: o primeiro código e a primeira descrição.
+  static String _motivoDaRecusa(Map res) {
+    String? codigo, descricao;
+    void procurar(Object? v) {
+      if (codigo != null && descricao != null) return;
+      if (v is Map) {
+        for (final e in v.entries) {
+          final nome = '${e.key}'.toLowerCase();
+          if (e.value is String || e.value is num) {
+            if (nome == 'codigo') codigo ??= '${e.value}';
+            if (nome == 'descricao' || nome == 'mensagem') {
+              descricao ??= '${e.value}';
+            }
+          } else {
+            procurar(e.value);
+          }
+        }
+      } else if (v is List) {
+        for (final item in v) {
+          procurar(item);
+        }
+      }
+    }
+
+    procurar(res['body']);
+    final partes = [
+      if (codigo != null) codigo!,
+      if (descricao != null) descricao!,
+    ];
+    return partes.isEmpty ? 'HTTP ${res['status_code']}' : partes.join(' - ');
+  }
+
+  void _estornarLote() {
+    if (!app.temPermissao('consultar.estornar')) {
+      app.exigirPermissao('consultar.estornar', _estornarLote);
+      return;
+    }
+    final atual = execucao;
+    final notas = _notasEstornaveis;
+    if (atual == null || notas.isEmpty || ocupado || emitindo) return;
+    final noPrazo = [
+      for (final n in notas)
+        if (n['pode_cancelar'] != false) n,
+    ];
+    final foraDoPrazo = notas.length - noPrazo.length;
+    if (noPrazo.isEmpty) {
+      app.toast(
+        'O prazo do cancelamento direto das notas deste registro terminou. Depois dele, a '
+        'SEFIN pede Análise Fiscal para Cancelamento ou cancelamento por substituição.',
+        erro: true,
+      );
+      return;
+    }
+    final ambiente = '${atual['ambiente']}';
+    final rotulo = ambRotulos[ambiente] ?? '?';
+    // Mesmo padrão de cor do resto do programa: Produção VERDE, Homologação VERMELHO.
+    final cor = ambiente == ambProducao
+        ? Colors.green.shade700
+        : Colors.red.shade700;
+    final quantidade = noPrazo.length;
+    var confirmado = false;
+    late final Dialogo d;
+    late final Suspensa motivo;
+    late final TextEditingController justificativa;
+    Tx resumo(String texto, {Color? cor, double? tam}) => Tx(
+      texto,
+      cor: cor,
+      tam: tam,
+      largura: TamanhosEstornoLote.rotuloResumo.largura,
+      altura: TamanhosEstornoLote.rotuloResumo.altura,
+      idLayout: 'TamanhosEstornoLote.rotuloResumo',
+    );
+    d = Dialogo(
+      idLayout: 'Janela.historicoLotes.estornar',
+      titulo: (_) => textoTitulo('Estornar notas do lote'),
+      largura: 560,
+      conteudo: (_) => col(
+        [
+          Ct(
+            cor: cor,
+            padding: const EdgeInsets.all(10),
+            raio: BorderRadius.circular(8),
+            child: Tx(
+              'AMBIENTE: $rotulo',
+              cor: Colors.white,
+              peso: FontWeight.bold,
+              idLayout: 'HistoricoLotes.estornar.ambiente',
+            ),
+          ),
+          resumo('Registro: ${atual['nome']}'),
+          resumo(
+            quantidade == 1
+                ? 'A nota emitida neste registro será cancelada na SEFIN.'
+                : 'As $quantidade notas emitidas neste registro serão canceladas na SEFIN, '
+                      'uma de cada vez.',
+          ),
+          if (foraDoPrazo > 0)
+            resumo(
+              '$foraDoPrazo nota(s) passaram do prazo do cancelamento direto e ficam de fora.',
+              cor: Colors.orange.shade800,
+              tam: Letra.apoio,
+            ),
+          ListaSuspensa(
+            estado: motivo,
+            rotulo: 'Motivo do cancelamento',
+            largura: TamanhosEstornoLote.campoMotivo.largura!,
+            altura: TamanhosEstornoLote.campoMotivo.altura,
+            idLayout: 'TamanhosEstornoLote.campoMotivo',
+          ),
+          CampoTexto(
+            controle: justificativa,
+            rotulo: 'Justificativa (mín. 15 caracteres)',
+            variasLinhas: true,
+            minLinhas: 2,
+            maxLinhas: 4,
+            maximo: 255,
+            largura: TamanhosEstornoLote.campoJustificativa.largura,
+            altura: TamanhosEstornoLote.campoJustificativa.altura,
+            idLayout: 'TamanhosEstornoLote.campoJustificativa',
+          ),
+          Marcar(
+            rotulo: quantidade == 1
+                ? 'Confirmo o cancelamento desta nota em $rotulo.'
+                : 'Confirmo o cancelamento destas $quantidade notas em $rotulo.',
+            valor: confirmado,
+            aoMudar: (v) {
+              confirmado = v == true;
+              d.atualizar();
+            },
+            idLayout: 'HistoricoLotes.estornar.confirmar',
+          ),
+          resumo(
+            'O cancelamento não pode ser desfeito. O motivo e a justificativa valem para '
+            'todas as notas.',
+            cor: Colors.orange.shade800,
+            tam: Letra.apoio,
+          ),
+        ],
+        justa: true,
+        idLayout: 'Grupo.historicoLotes.col.estornar',
+      ),
+      acoes: (_) => [
+        Botao.texto(
+          'Voltar',
+          aoClicar: () => app.fecharEsta(d),
+          idLayout: 'HistoricoLotes.estornar.botaoVoltar',
+        ),
+        Botao(
+          quantidade == 1 ? 'Estornar a nota' : 'Estornar $quantidade notas',
+          icone: Icons.cancel,
+          desabilitado: !confirmado,
+          dica: confirmado ? null : 'Marque a confirmação para continuar.',
+          aoClicar: () {
+            final texto = justificativa.text.trim();
+            if (texto.length < 15) {
+              app.toast(
+                'A justificativa deve ter ao menos 15 caracteres.',
+                erro: true,
+              );
+              return;
+            }
+            app.fecharEsta(d);
+            _fazerEstornoDoLote(atual, noPrazo, motivo.valor ?? '1', texto);
+          },
+          idLayout: 'HistoricoLotes.estornar.botaoConfirmar',
+        ),
+      ],
+    );
+    motivo = d.suspensa(
+      valor: '1',
+      opcoes: [
+        for (final (k, v) in jaPares('emissao.canc_motivos'))
+          Opcao(k, '$k — $v'),
+      ],
+    );
+    justificativa = d.texto();
+    app.mostrarDialogo(d);
+  }
+
+  /// Transmite o cancelamento de cada nota, uma de cada vez. Recusa da SEFIN e erro antes do
+  /// envio não param as demais; uma falha sem resposta (rede, por exemplo) para tudo, porque o
+  /// evento pode ter sido registrado e as próximas cairiam no mesmo problema.
+  Future<void> _fazerEstornoDoLote(
+    Map<String, dynamic> atual,
+    List<Map<String, dynamic>> notas,
+    String cMotivo,
+    String xMotivo,
+  ) async {
+    final prest = app.prestador;
+    final ambiente = '${atual['ambiente']}';
+    final total = notas.length;
+    String numero(Map n) => '${n['nNFSe'] ?? '-'}';
+    final aceitas = <String>[];
+    final recusadas = <String>[];
+    final naoEnviadas = <String>[];
+    final avisos = <String>[];
+    String? incerta;
+    var restantes = 0;
+    final h = app.toastProgresso('Estornando as notas do lote (0 de $total)…');
+    registrar(
+      'Estorno das notas do lote iniciado: registro ${atual['id']} ($total nota(s), '
+      'prestador=$prest ambiente=$ambiente motivo=$cMotivo)',
+    );
+    setState(() => ocupado = true);
+    try {
+      await app.emSegundoPlano(() async {
+        for (var i = 0; i < notas.length; i++) {
+          final nota = notas[i];
+          final n = numero(nota);
+          app.toastAndamento(
+            h,
+            'Estornando a NFS-e nº $n (${i + 1} de $total)…',
+          );
+          try {
+            final res = await chamar<Map>('emissao.cancelar_nfse', {
+              'prestador': prest,
+              'chave': nota['chave'],
+              'c_motivo': cMotivo,
+              'x_motivo': xMotivo,
+              'ambiente': nota['ambiente'] ?? ambiente,
+            });
+            if (res['ok'] == true) {
+              aceitas.add(n);
+              final aviso = '${res['aviso'] ?? ''}';
+              if (aviso.isNotEmpty) avisos.add('nº $n: $aviso');
+            } else {
+              recusadas.add('nº $n: ${_motivoDaRecusa(res)}');
+            }
+          } on ErroNucleo catch (e) {
+            if (e.tipo == 'ValueError' || e.tipo == 'SubstituicaoPendente') {
+              naoEnviadas.add('nº $n: ${e.msg}');
+              continue;
+            }
+            incerta = 'nº $n: ${e.msg}';
+            restantes = total - i - 1;
+            break;
+          } catch (e) {
+            incerta = 'nº $n: $e';
+            restantes = total - i - 1;
+            break;
+          }
+        }
+      });
+    } finally {
+      registrar(
+        'Estorno das notas do lote ${atual['id']}: ${aceitas.length} aceita(s), '
+        '${recusadas.length} recusada(s), ${naoEnviadas.length} não enviada(s)'
+        '${incerta == null ? '' : ', 1 sem confirmação e $restantes não tentada(s)'}',
+        nivel: incerta == null && recusadas.isEmpty && naoEnviadas.isEmpty
+            ? 'info'
+            : 'warning',
+      );
+      final tudo = aceitas.length == total && incerta == null;
+      app.toastFim(
+        h,
+        tudo
+            ? (total == 1
+                  ? 'NFS-e nº ${aceitas.first} estornada: cancelamento aceito pela SEFIN.'
+                  : '$total notas do lote estornadas: cancelamentos aceitos pela SEFIN.')
+            : 'Estorno do lote: ${aceitas.length} de $total nota(s) canceladas.',
+        erro: !tudo,
+      );
+      if (mounted) {
+        setState(() => ocupado = false);
+        if (prest == app.prestador && execucao?['id'] == atual['id']) {
+          await _historico();
+        }
+        app.notasMudaram();
+      }
+    }
+    if (!mounted || (aceitas.length == total && avisos.isEmpty)) return;
+    _resultadoEstornoDoLote(
+      total: total,
+      aceitas: aceitas,
+      recusadas: recusadas,
+      naoEnviadas: naoEnviadas,
+      avisos: avisos,
+      incerta: incerta,
+      restantes: restantes,
+    );
+  }
+
+  void _resultadoEstornoDoLote({
+    required int total,
+    required List<String> aceitas,
+    required List<String> recusadas,
+    required List<String> naoEnviadas,
+    required List<String> avisos,
+    required String? incerta,
+    required int restantes,
+  }) {
+    Tx linha(String texto, {Color? cor, FontWeight? peso}) => Tx(
+      texto,
+      cor: cor,
+      peso: peso,
+      largura: TamanhosEstornoLote.rotuloResumo.largura,
+      altura: TamanhosEstornoLote.rotuloResumo.altura,
+      idLayout: 'TamanhosEstornoLote.rotuloResumo',
+    );
+    String lista(List<String> itens) => itens.join('\n');
+    late final Dialogo d;
+    d = Dialogo(
+      idLayout: 'Janela.historicoLotes.resultadoEstorno',
+      titulo: (_) => textoTitulo('Estorno das notas do lote'),
+      largura: 600,
+      conteudo: (_) => col(
+        [
+          linha(
+            '${aceitas.length} de $total nota(s) canceladas na SEFIN.',
+            peso: FontWeight.w600,
+          ),
+          if (incerta != null) ...[
+            linha(
+              'Sem confirmação da SEFIN: $incerta. O cancelamento PODE ter sido registrado. '
+              'Confira no portal nacional ou sincronize o Cofre antes de tentar de novo.',
+              cor: Colors.red.shade700,
+            ),
+            if (restantes > 0)
+              linha(
+                '$restantes nota(s) não foram tentadas. Elas continuam no botão Estornar '
+                'notas do lote.',
+              ),
+          ],
+          if (recusadas.isNotEmpty) ...[
+            linha('Recusadas pela SEFIN:', peso: FontWeight.w600),
+            linha(lista(recusadas)),
+          ],
+          if (naoEnviadas.isNotEmpty) ...[
+            linha('Não enviadas:', peso: FontWeight.w600),
+            linha(lista(naoEnviadas)),
+          ],
+          if (avisos.isNotEmpty) ...[
+            linha('Aceitas, mas sem registro no Cofre:', peso: FontWeight.w600),
+            linha(lista(avisos)),
+          ],
+        ],
+        justa: true,
+        espaco: 8,
+        idLayout: 'Grupo.historicoLotes.col.resultadoEstorno',
+      ),
+      acoes: (_) => [
+        Botao(
+          'Fechar',
+          aoClicar: () => app.fecharEsta(d),
+          idLayout: 'HistoricoLotes.resultadoEstorno.botaoFechar',
         ),
       ],
     );
@@ -1772,6 +2162,8 @@ class _TelaLotesState extends State<TelaLotes> {
     final situacao = enviando
         ? 'Enviando'
         : switch (estado) {
+            'emitida' when h?['substituida'] == true => 'Substituída',
+            'emitida' when h?['cancelada'] == true => 'Cancelada',
             'emitida' => 'Emitida',
             'fila' => 'Em contingência',
             'falhou' => 'Falhou',
@@ -1934,7 +2326,7 @@ class _TelaLotesState extends State<TelaLotes> {
       titulo: (_) => textoTitulo('Resultado da emissão'),
       largura: 620,
       conteudo: (_) => col(
-        [Tx(situacao, peso: FontWeight.w600), if (erro.isNotEmpty) Tx(erro)],
+        [Tx(situacao, peso: FontWeight.w600, idLayout: 'Texto.lotes.situacaoDaEmissao'), if (erro.isNotEmpty) Tx(erro, idLayout: 'Texto.lotes.erroDaEmissao')],
         justa: true,
         espaco: 8,
       ),
@@ -2020,7 +2412,7 @@ class _TelaLotesState extends State<TelaLotes> {
                 id: 'HistoricoLotes.painel.lista',
                 nome: 'Painel de lotes',
                 corpo: registros.isEmpty
-                    ? const Center(child: Tx('Nenhum registro encontrado.'))
+                    ? const Center(child: Tx('Nenhum registro encontrado.', idLayout: 'Texto.lotes.nenhumRegistro'))
                     : Material(
                         type: MaterialType.transparency,
                         child: ListView.builder(
@@ -2066,7 +2458,7 @@ class _TelaLotesState extends State<TelaLotes> {
                 nome: 'Painel do registro',
                 corpo: !selecionado
                     ? const Center(
-                        child: Tx('Selecione uma emissão realizada.'),
+                        child: Tx('Selecione uma emissão realizada.', idLayout: 'Texto.lotes.selecioneEmissao'),
                       )
                     : Column(
                         crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -2108,6 +2500,17 @@ class _TelaLotesState extends State<TelaLotes> {
                         aoClicar: () => setState(() => parar = true),
                         idLayout: 'Lotes.botaoPararAposEstaNota',
                       ),
+                    if (!emitindo && selecionado)
+                      Botao.contorno(
+                        'Estornar notas do lote',
+                        icone: Icons.cancel_outlined,
+                        idLayout: 'HistoricoLotes.estornarNotas',
+                        dica: _notasEstornaveis.isEmpty
+                            ? 'Nenhuma nota ativa emitida neste registro.'
+                            : 'Cancela na SEFIN as notas emitidas neste registro.',
+                        desabilitado: ocupado || _notasEstornaveis.isEmpty,
+                        aoClicar: _estornarLote,
+                      ),
                     if (!emitindo && !execucaoConcluida && selecionado) ...[
                       Botao.contorno(
                         'Retransmitir tudo',
@@ -2124,7 +2527,7 @@ class _TelaLotesState extends State<TelaLotes> {
                         aoClicar: () => _emitir(todas: true),
                       ),
                       Botao(
-                        'Finalizar o lote mesmo assim',
+                        'Concluir lote',
                         icone: Icons.check,
                         idLayout: 'HistoricoLotes.finalizar',
                         desabilitado: ocupado,
@@ -2177,7 +2580,7 @@ class _TelaLotesState extends State<TelaLotes> {
         child: Tx(
           valor,
           tam: Letra.tabela,
-          alinhar: chave == 'competencia' ? TextAlign.center : TextAlign.right,
+          alinhar: chave == 'competencia' ? TextAlign.center : TextAlign.right, idLayout: 'Texto.lotes.celulaDoDetalhe',
         ),
       );
     }
@@ -2191,10 +2594,7 @@ class _TelaLotesState extends State<TelaLotes> {
           desabilitado: desabilitado,
           dica: 'Escolher a competência',
           aoClicar: () => escolherCompetencia(linha),
-          filho: Text(
-            valor,
-            style: ajuste.estilo(const TextStyle(fontSize: Letra.tabela)),
-          ),
+          filho: Tx(valor, tema: (_) => ajuste.estilo(const TextStyle(fontSize: Letra.tabela)), idLayout: 'Texto.lotes.texto2597'),
           idLayout: 'Lotes.botaoEscolherACompetencia',
         ),
       );
@@ -2219,7 +2619,7 @@ class _TelaLotesState extends State<TelaLotes> {
         );
         atual['form'][chave] = brlDecimal(texto);
         sujo = true;
-      }),
+      }), idLayout: 'Campo.lotes.celula',
     );
   }
 
@@ -2593,7 +2993,7 @@ class _TelaLotesState extends State<TelaLotes> {
             ] else
               const Expanded(
                 child: Center(
-                  child: Text('Crie um lote ou selecione um lote salvo.'),
+                  child: Tx('Crie um lote ou selecione um lote salvo.', idLayout: 'Texto.lotes.crieUmLoteOuSelecione'),
                 ),
               ),
           ],

@@ -82,8 +82,20 @@ fn data_e_giro(nome: &str) -> Option<(NaiveDate, u32)> {
     Some((NaiveDate::parse_from_str(data, "%Y%m%d").ok()?, giro))
 }
 
+/// Linha da trilha da tela (o que apareceu e o que a pessoa fez, clique a clique). Fica fora da
+/// lista de registros, a não ser que se peça: são muitas e empurrariam os fatos para fora.
+pub fn origem_da_tela(origem: &str) -> bool {
+    matches!(origem, "nfse.tela" | "nfse.painel.tela")
+}
+
 /// Registros do período. `dias` é limitado a 31 para não varrer o diretório inteiro.
-pub fn consultar_registros(dias: i64, termo: &str, so_erros: bool, limite: i64) -> Vec<Value> {
+pub fn consultar_registros(
+    dias: i64,
+    termo: &str,
+    so_erros: bool,
+    limite: i64,
+    com_tela: bool,
+) -> Vec<Value> {
     let dias = (if dias == 0 { 30 } else { dias }).clamp(1, 31);
     let limite = (if limite == 0 { 2000 } else { limite }).max(1) as usize;
     let termo_n = if termo.is_empty() {
@@ -125,6 +137,9 @@ pub fn consultar_registros(dias: i64, termo: &str, so_erros: bool, limite: i64) 
             let (ts, nivel, origem, msg) = (&m[1], &m[2], &m[3], &m[4]);
             let erro = matches!(nivel, "ERROR" | "CRITICAL" | "WARNING");
             if so_erros && !erro {
+                continue;
+            }
+            if !com_tela && origem_da_tela(origem) {
                 continue;
             }
             if !termo_n.is_empty() && !sort_nome(msg).contains(&termo_n) {

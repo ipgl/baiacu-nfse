@@ -52,12 +52,36 @@ fn rejeitada(msg: String, status: Option<i64>, corpo: &Value) -> Erro {
     Erro::novo("EmissionRejected", msg).com_dados(json!({ "status_code": status, "body": corpo }))
 }
 
+/// Rejeição de negócio com códigos da SEFIN (HTTP 400/422), sem ser a E0014 (DPS já existe).
 fn rejeicao_definitiva(e: &Erro) -> bool {
     if e.tipo != "EmissionRejected" || !matches!(e.dado("status_code").as_i64(), Some(400 | 422)) {
         return false;
     }
     let codigos = codigos_erro(e.dado("body"));
     !codigos.is_empty() && !codigos.iter().any(|c| c == "E0014")
+}
+
+/// A SEFIN respondeu a ESTE envio recusando-o, sem processar a DPS: qualquer HTTP 4xx (403 do
+/// certificado, rejeição de negócio, rota inexistente…), exceto 408 e 429, que pedem nova
+/// tentativa, e exceto a E0014, que diz que esta DPS já virou NFS-e.
+fn recusa_sem_processamento(e: &Erro) -> bool {
+    e.tipo == "EmissionRejected" && !codigos_erro(e.dado("body")).iter().any(|c| c == "E0014")
+}
+
+/// O envio não chegou a ser processado pela SEFIN: o pedido nem saiu do computador, ou a SEFIN
+/// respondeu 408/429 (pediu para tentar depois).
+fn envio_nao_chegou(e: &Erro) -> bool {
+    e.tipo == "TransmissionPending" && e.dado("nunca_chegou") == &Value::Bool(true)
+}
+
+/// Acrescenta um dado ao erro, preservando os que ele já leva.
+fn com_dado(mut e: Erro, nome: &str, valor: Value) -> Erro {
+    let mut dados = e.dados.take().map(|d| *d).unwrap_or_else(|| json!({}));
+    if !dados.is_object() {
+        dados = json!({});
+    }
+    dados[nome] = valor;
+    e.com_dados(dados)
 }
 
 /// Falha de TRANSMISSÃO (sem internet / SEFIN indisponível): a DPS foi construída, validada e
@@ -82,6 +106,9 @@ pub struct Pendencia {
     pub mensagem: String,
     /// O certificado que assinou a DPS (o próprio ou o de um procurador): o reenvio usa o mesmo.
     pub cert: String,
+    /// true = a SEFIN certamente não processou este envio (o pedido nem saiu, ou ela respondeu
+    /// 408/429). Se o usuário desistir da DPS, o número volta sem precisar consultar a SEFIN.
+    pub nunca_chegou: bool,
 }
 
 fn pendente(msg: String, p: Pendencia) -> Erro {
@@ -172,7 +199,7 @@ struct Registro {
 
 impl Registro {
     fn novo() -> Registro {
-        let pasta = caminhos::raiz().join("logs").join("emissoes");
+        let pasta = registro::pasta_logs().join("emissoes");
         let _ = std::fs::create_dir_all(&pasta);
         // melhor esforço: apaga os registros velhos
         if let Ok(itens) = std::fs::read_dir(&pasta) {
@@ -237,10 +264,33 @@ impl Registro {
     }
 
     fn falhou(&self, e: &Erro) {
+        let mut erro = json!({ "type": e.tipo, "message": e.msg, "traceback": "" });
+        if let Some(bloqueio) = e.dado("bloqueio").as_str() {
+            erro["bloqueio"] = json!(bloqueio);
+        }
         self.gravar(
             Some(false),
-            Some(json!({ "type": e.tipo, "message": e.msg, "traceback": "" })),
+            Some(erro),
         );
+    }
+
+    fn anexar_ao_erro(&self, mut erro: Erro, tipo_original: &str) -> Erro {
+        let dados = erro.dados.get_or_insert_with(|| Box::new(json!({})));
+        if let Some(dados) = dados.as_object_mut() {
+            // O cliente remoto recebe apenas a referência e a sequência de etapas.
+            // Os dados dos eventos contêm informações de cadastro e caminhos locais.
+            let etapas: Vec<Value> = self.eventos.iter()
+                .map(|evento| json!({ "horario": evento["ts"], "etapa": evento["stage"] }))
+                .collect();
+            dados.insert("log_path".into(), json!(self.caminho()));
+            dados.insert("log_emissao".into(), json!({
+                "arquivo": self.caminho.file_name().and_then(|nome| nome.to_str()),
+                "inicio": self.iniciado,
+                "erro": tipo_original,
+                "etapas": etapas,
+            }));
+        }
+        erro
     }
 }
 
@@ -292,7 +342,15 @@ fn config_final_e_texto(
     ambiente: &str,
     extra: &Forcados,
 ) -> Res<(String, Ini)> {
-    let forcados = forcados_da_emissao(prestador, ambiente, extra)?;
+    let mut forcados = forcados_da_emissao(prestador, ambiente, extra)?;
+    // Um número devolvido (DPS que a SEFIN não processou) é usado antes do próximo do contador.
+    if forcado(&forcados, "dps", "nDPS").is_none()
+        && let Some(amb) = forcado(&forcados, "dps", "tpAmb").map(str::to_owned)
+        && let Some(serie) = forcado(&forcados, "dps", "serie").and_then(|s| cadastro::numero_da_serie(s).ok())
+        && let Some(numero) = cadastro::menor_dps_livre_em(&banco::conn()?, prestador, &amb, serie)?
+    {
+        config_dps::forcar(&mut forcados, "dps", "nDPS", &numero.to_string());
+    }
     let last_dps = cadastro::ensure_last_dps(prestador, ambiente)?;
     let tributos = cadastro::config_tributos_file(prestador);
     let ativa = cadastro::compose_active_config(prestador, tomador, servico, form)?;
@@ -676,6 +734,7 @@ struct Andamento {
     ns_ds: String,
     registro: Registro,
     numero_atual: Option<String>,
+    operacao: Option<Operacao>,
     /// A SEFIN rejeitou com E0014 (DPS já processada) e a chave foi recuperada por GET /dps: a
     /// nota NÃO foi gerada agora, veio de um envio anterior. A tela precisa avisar.
     recuperada_e0014: bool,
@@ -726,6 +785,7 @@ impl Andamento {
             chave: chave.to_string(),
             mensagem: String::new(),
             cert: self.cert.clone(),
+            nunca_chegou: false,
         }
     }
 
@@ -747,8 +807,9 @@ impl Andamento {
         Ok(r)
     }
 
-    /// Falhas de rede, HTTP 429 e respostas 5xx preservam a DPS para reenviar.
-    /// As demais respostas 4xx são tratadas como rejeições.
+    /// Falhas de rede, HTTP 408/429 e respostas 5xx preservam a DPS para reenviar; a pendência
+    /// diz se a SEFIN certamente não processou o envio (`nunca_chegou`). As demais respostas 4xx
+    /// são recusas deste envio.
     fn enviar_ou_classificar(
         &mut self,
         payload_b64: &str,
@@ -761,15 +822,15 @@ impl Andamento {
             Ok(r) => r,
             Err(e) if rede::erro_de_rede(&e) => {
                 let msg = format!("Sem conexão com a SEFIN: {e}");
+                let nao_saiu = rede::pedido_nao_enviado(&e);
                 self.registro.evento(
                     "send",
                     "transmissão indisponível — DPS elegível para fila",
-                    json!({ "error": msg }),
+                    json!({ "error": msg, "pedido_enviado": !nao_saiu }),
                 );
-                return Err(pendente(
-                    msg,
-                    self.pendencia(n_dps, serie, id_dps, assinado, None, ""),
-                ));
+                let mut pendencia = self.pendencia(n_dps, serie, id_dps, assinado, None, "");
+                pendencia.nunca_chegou = nao_saiu;
+                return Err(pendente(msg, pendencia));
             }
             Err(e) => return Err(e),
         };
@@ -780,7 +841,7 @@ impl Andamento {
         let status_txt = status
             .map(|s| s.to_string())
             .unwrap_or_else(|| "None".into());
-        if status.is_none_or(|s| s == 429 || s >= 500) {
+        if status.is_none_or(|s| s == 408 || s == 429 || s >= 500) {
             let msg = if status == Some(429) {
                 "A SEFIN limitou as requisições (HTTP 429). Aguarde e tente novamente.".into()
             } else {
@@ -791,20 +852,85 @@ impl Andamento {
                 "transmissão indisponível — DPS elegível para fila",
                 json!({ "error": msg }),
             );
-            return Err(pendente(
-                msg,
-                self.pendencia(n_dps, serie, id_dps, assinado, status, ""),
-            ));
+            let mut pendencia = self.pendencia(n_dps, serie, id_dps, assinado, status, "");
+            // 408 e 429: a SEFIN avisou que não processou. 5xx: pode ter processado.
+            pendencia.nunca_chegou = matches!(status, Some(408 | 429));
+            return Err(pendente(msg, pendencia));
         }
         let corpo = resposta.get("body").cloned().unwrap_or(Value::Null);
-        Err(rejeitada(
+        let mensagem = if status == Some(403) {
+            "A SEFIN recusou o acesso ao envio (HTTP 403). Confira o certificado e o endereço da SEFIN para este ambiente.".to_string()
+        } else {
             format!(
                 "Emissão REJEITADA pela SEFIN (HTTP {status_txt}): {}",
                 resumo_do_corpo(&corpo)
-            ),
-            status,
-            &corpo,
-        ))
+            )
+        };
+        Err(rejeitada(mensagem, status, &corpo))
+    }
+
+    /// Envia a DPS recém-reservada. Na E0014 (esta DPS — CNPJ+série+nDPS — já virou NFS-e num
+    /// envio anterior, ex.: o contador local ficou atrás da SEFIN) recupera a chave pelo idDps e
+    /// segue para o download, SEM retransmitir: sem isso a emissão travaria nesse número.
+    fn enviar_recuperando_e0014(
+        &mut self, payload_b64: &str, montada: &dps_xml::Montada, assinado: &[u8],
+    ) -> Res<Value> {
+        let e = match self.enviar_ou_classificar(
+            payload_b64, &montada.n_dps, &montada.serie, &montada.id_dps, assinado,
+        ) {
+            Ok(r) => return Ok(r),
+            Err(e) => e,
+        };
+        if e.tipo != "EmissionRejected" || !codigos_erro(e.dado("body")).iter().any(|c| c == "E0014") {
+            return Err(e);
+        }
+        let tp_amb = self.tp_amb()?;
+        let consulta = self.consultar_dps(&montada.id_dps, &tp_amb)?;
+        let chave_anterior = chave_da_resposta(consulta.get("body").unwrap_or(&Value::Null));
+        if chave_anterior.is_empty() {
+            return Err(erro_de_emissao(
+                format!(
+                    "A SEFIN informa que a DPS nº {} JÁ gerou NFS-e (E0014), mas o GET /dps não devolveu a chave \
+                     (HTTP {}). Ajuste o próximo número em Configurações > Numeração antes de emitir de novo.",
+                    montada.n_dps,
+                    consulta.get("status_code").map(texto_py).unwrap_or_else(|| "None".into())
+                ),
+                Some(&self.registro.caminho()),
+                None,
+            ));
+        }
+        self.registro.evento(
+            "send",
+            "E0014: DPS já processada — chave recuperada por GET /dps",
+            json!({ "chaveAcesso": chave_anterior, "nDPS": montada.n_dps }),
+        );
+        self.recuperada_e0014 = true;
+        Ok(json!({ "status_code": 200, "reason": "recuperado-E0014", "body": { "chaveAcesso": chave_anterior } }))
+    }
+
+    /// Monta, valida e assina de novo a mesma DPS no leiaute que a SEFIN pediu (`novo`), com o
+    /// mesmo número e o mesmo idDps. None quando esta nota não existe no outro leiaute (ex.:
+    /// locação, que só existe no novo): a recusa original fica valendo.
+    fn remontar_no_leiaute(
+        &mut self, anterior: &dps_xml::Montada, novo: bool,
+    ) -> Res<Option<(dps_xml::Montada, Vec<u8>)>> {
+        let nova = dps_xml::montar(&self.cfg, &self.ns_nfse)?;
+        let esperado = if novo { crate::leiaute::Leiaute::Novo } else { crate::leiaute::Leiaute::EmVigor };
+        if crate::leiaute::do_xml(&nova.xml) != esperado
+            || nova.id_dps != anterior.id_dps
+            || nova.n_dps != anterior.n_dps
+        {
+            return Ok(None);
+        }
+        validacao::validar_dps(&nova.xml)?;
+        validacao::seguranca_basica(&nova.xml, &self.ns_nfse, &self.ns_ds, true)?;
+        let (assinada, _) = assinatura::assinar_dps(&nova.xml, &self.ns_nfse, &self.material)?;
+        self.registro.evento(
+            "sign",
+            "DPS montada e assinada de novo no leiaute pedido pela SEFIN",
+            json!({ "idDps": nova.id_dps, "nDPS": nova.n_dps }),
+        );
+        Ok(Some((nova, assinada)))
     }
 
     /// GET /dps/{idDps} — devolve a chave de acesso da NFS-e gerada a partir desta DPS (se
@@ -815,7 +941,10 @@ impl Andamento {
             return Err(Erro::valor("idDps vazio na consulta de DPS."));
         }
         let url = format!("{}/dps/{id_dps}", url_base(tp_amb)?);
-        Ok(self.sessao()?.get(&url, &[])?.registro())
+        let resposta = self.sessao()?.get(&url, &[])?.registro();
+        self.registro.evento("consult_dps", "resposta da consulta à SEFIN",
+            json!({"status_code": resposta["status_code"]}));
+        Ok(resposta)
     }
 
     /// GET /nfse/{chave}: o XML autorizado. (registro da resposta, url, XML)
@@ -848,7 +977,7 @@ impl Andamento {
 
     /// Depois do aceite: pega o XML autorizado (o que veio na própria resposta do POST, ou por
     /// GET) e o guarda no banco de notas.
-    fn receber_nota(&mut self, corpo: &Value, id_dps: &str, substituida: &str) -> Res<Value> {
+    fn receber_nota(&mut self, corpo: &Value, id_dps: &str, substituida: &str, assinada: Option<&[u8]>) -> Res<Value> {
         // O ambiente de download é o mesmo em que emitimos (tpAmb da DPS), não o que vier no corpo
         // da resposta — nem a 8ª posição da chave, que é o ambiente GERADOR.
         let ambiente = self.tp_amb()?;
@@ -901,6 +1030,15 @@ impl Andamento {
         let raiz = xml::ler(&xml_bytes)?;
         if !substituida.is_empty() {
             conferir_xml_substituta(&raiz, &chave, &ambiente, id_dps, substituida)?;
+        } else if let Some(assinada) = assinada {
+            let dps = xml::ler(assinada)?;
+            let enviada = dps.achar("infDPS").map(xml::canonico);
+            let autorizada = raiz.achar_caminho(&["infNFSe", "DPS", "infDPS"]);
+            if autorizada.and_then(|d| d.attr("Id")) != Some(id_dps)
+                || autorizada.map(xml::canonico) != enviada
+            {
+                return Err(Erro::novo("DpsDivergente", "O XML recebido não confirma o conteúdo desta DPS. Confira a emissão com a SEFIN."));
+            }
         }
         let n_nfse = raiz
             .todos()
@@ -953,7 +1091,7 @@ impl Andamento {
             json!({ "last_dps_path": self.last_dps, "previous": anterior, "requested": n_dps, "written": anterior, "updated": false,
                     "reason": "last_dps_atual_ja_e_maior_ou_igual" })
         } else {
-            banco::set_contador(&self.last_dps, n_dps)?;
+            banco::reservar_contador_em(&banco::conn()?, &self.last_dps, n_dps)?;
             json!({ "last_dps_path": self.last_dps, "previous": anterior, "requested": n_dps, "written": n_dps, "updated": true,
                     "reason": "transmissao_http_2xx" })
         };
@@ -1001,7 +1139,7 @@ impl Andamento {
         let titular = crate::certificado::titular(&self.material.cert_der)
             .map(|t| t.sujeito)
             .unwrap_or_default();
-        let assinatura_r = json!({
+        let mut assinatura_r = json!({
             "signer": "nucleo",
             "idDps": id_assinado,
             "xmlsec_verify_ok": true,
@@ -1034,7 +1172,7 @@ impl Andamento {
                 "Payload descompactado nao bate com o XML assinado recebido.",
             ));
         }
-        let payload_r = json!({
+        let mut payload_r = json!({
             "signed_xml_sha256": sha_hex(&assinado),
             "payload_roundtrip_sha256": sha_hex(&assinado),
             "payload_roundtrip_equals_signed_xml": true,
@@ -1047,157 +1185,124 @@ impl Andamento {
             json!({ "payload_path": "", "dpsXmlGZipB64_len": payload_b64.len() }),
         );
 
-        // A DPS de substituição já precisa existir na fila se o processo parar durante o POST.
         let antiga = only_chave(&self.cfg.val("subst", "chSubstda", ""));
-        let mut subst = if antiga.is_empty() {
-            None
-        } else {
-            let exc = self.pendencia(&montada.n_dps, &montada.serie, &montada.id_dps, &assinado, None, "");
-            let (p, _) = preparar_pendente(
-                &self.prestador, tomador, servico, &self.cfg.val("toma", "xNome", ""),
-                valor, &exc, &json!({
-                    "chave": antiga,
-                    "cMotivo": self.cfg.val("subst", "cMotivo", ""),
-                    "xMotivo": self.cfg.val("subst", "xMotivo", ""),
-                }),
-            )?;
-            reservar_substituicao(&self.prestador, &p, &assinado, &self.config_texto, &self.last_dps)?;
-            Some(p)
-        };
+        let exc = self.pendencia(&montada.n_dps, &montada.serie, &montada.id_dps, &assinado, None, "");
+        let (mut pedido, _) = preparar_pendente(
+            &self.prestador, tomador, servico, &self.cfg.val("toma", "xNome", ""),
+            valor, &exc, &json!({
+                "chave": antiga,
+                "cMotivo": self.cfg.val("subst", "cMotivo", ""),
+                "xMotivo": self.cfg.val("subst", "xMotivo", ""),
+            }),
+        )?;
+        pedido.reservada = true;
+        let anterior = reservar_avulsa(&self.prestador, &pedido, &assinado, &self.config_texto, &self.last_dps, self.operacao.as_ref())?;
 
         // enviar — a falha de transmissão sai CLASSIFICADA (pendência para a fila quando é
         // indisponibilidade; rejeição quando a SEFIN recusou de fato)
-        let envio = (|| match self.enviar_ou_classificar(
-            &payload_b64,
-            &montada.n_dps,
-            &montada.serie,
-            &montada.id_dps,
-            &assinado,
-        ) {
-            Ok(r) => Ok(r),
-            Err(e) if e.tipo == "EmissionRejected" => {
-                // E0014 = esta DPS (CNPJ+série+nDPS) já virou NFS-e num envio anterior, ex.: o
-                // contador local ficou atrás da SEFIN. Sem este tratamento a emissão fica travada
-                // para sempre nesse número. Recupera a chave pelo idDps e segue para o download —
-                // SEM retransmitir.
-                if !codigos_erro(e.dado("body")).iter().any(|c| c == "E0014") {
-                    return Err(e);
-                }
-                let tp_amb = self.tp_amb()?;
-                let consulta = self.consultar_dps(&montada.id_dps, &tp_amb)?;
-                let chave_anterior =
-                    chave_da_resposta(consulta.get("body").unwrap_or(&Value::Null));
-                if chave_anterior.is_empty() {
-                    return Err(erro_de_emissao(
-                        format!(
-                            "A SEFIN informa que a DPS nº {} JÁ gerou NFS-e (E0014), mas o GET /dps não devolveu a chave \
-                             (HTTP {}). Ajuste o próximo número em Configurações > Numeração antes de emitir de novo.",
-                            montada.n_dps,
-                            consulta
-                                .get("status_code")
-                                .map(texto_py)
-                                .unwrap_or_else(|| "None".into())
-                        ),
-                        Some(&self.registro.caminho()),
-                        None,
-                    ));
-                }
-                self.registro.evento(
-                    "send",
-                    "E0014: DPS já processada — chave recuperada por GET /dps",
-                    json!({ "chaveAcesso": chave_anterior, "nDPS": montada.n_dps }),
-                );
-                self.recuperada_e0014 = true;
-                Ok(json!({ "status_code": 200, "reason": "recuperado-E0014", "body": { "chaveAcesso": chave_anterior } }))
+        let mut montada = montada;
+        let mut assinado = assinado;
+        let mut envio = self.enviar_recuperando_e0014(&payload_b64, &montada, &assinado);
+        // Virada de leiaute: a SEFIN recusou só pelo leiaute (E1235 que aponta o outro). Ela não
+        // processou a DPS, então a MESMA DPS (mesmo número, mesma reserva e mesmo protocolo) vai
+        // de novo, uma vez, no leiaute que ela pediu; as próximas notas já saem nele.
+        if let Err(e) = &envio
+            && e.tipo == "EmissionRejected"
+            && let Some(novo) = crate::leiaute::leiaute_pedido_pela_sefin(
+                crate::leiaute::do_xml(&montada.xml) == crate::leiaute::Leiaute::Novo,
+                e.dado("body"),
+            )
+        {
+            let tp_amb = self.tp_amb()?;
+            crate::leiaute::lembrar_aceito(&tp_amb, novo)?;
+            crate::registro::aviso(
+                "emissao",
+                &format!(
+                    "A SEFIN de {} passou a exigir o leiaute {} da NFS-e (E1235). As próximas notas já saem nele.",
+                    if tp_amb == "1" { "produção" } else { "homologação" },
+                    if novo { "novo (Nota Técnica 009)" } else { "anterior" },
+                ),
+            );
+            self.registro.evento(
+                "send",
+                "a SEFIN pediu o outro leiaute (E1235): a mesma DPS vai de novo, no leiaute aceito",
+                json!({ "leiaute": if novo { "novo" } else { "em_vigor" } }),
+            );
+            if let Some((nova, assinada)) = self.remontar_no_leiaute(&montada, novo)? {
+                atualizar_xml_reservado(&self.prestador, &pedido.id, &assinada)?;
+                let payload = gzip_b64(&assinada);
+                montada = nova;
+                assinado = assinada;
+                let sha = sha_hex(&assinado);
+                assinatura_r["signed_xml_sha256"] = json!(sha);
+                payload_r["signed_xml_sha256"] = json!(sha);
+                payload_r["payload_roundtrip_sha256"] = json!(sha);
+                payload_r["signed_xml_len"] = json!(assinado.len());
+                payload_r["dpsXmlGZipB64_len"] = json!(payload.len());
+                envio = self.enviar_recuperando_e0014(&payload, &montada, &assinado);
             }
-            Err(e) => Err(e),
-        })();
-        let resposta = match (envio, &subst) {
-            (Ok(r), _) => r,
-            (Err(e), Some(p)) if rejeicao_definitiva(&e) => {
-                retirar_da_fila(&self.prestador, &p.id, "fila")?;
-                return Err(e);
+        }
+        let dados_pendencia = json!({"protocolo": self.operacao.as_ref().map(|op| &op.protocolo), "id_dps": pedido.id_dps});
+        let aviso_pendente = |mensagem| {
+            let tipo = if antiga.is_empty() { "EmissaoEmFila" } else { "SubstituicaoPendente" };
+            Erro::novo(tipo, mensagem).com_dados(dados_pendencia.clone())
+        };
+        let resposta = match envio {
+            Ok(r) => r,
+            // Este é o primeiro POST da DPS recém-reservada: uma recusa 4xx prova que a SEFIN
+            // não a processou, então a DPS sai da fila e o número volta. (No reenvio, a recusa
+            // só prova isso quando o envio anterior também não chegou; ver o reenvio.)
+            Err(e) if recusa_sem_processamento(&e) => {
+                let dados = if e.dado("status_code").as_i64() == Some(403) {
+                    json!({"status_code": 403})
+                } else {
+                    json!(e.dados)
+                };
+                let devolvido = concluir_operacao_e_devolver(
+                    &self.prestador, &pedido.id, "fila", "rejeitada",
+                    &json!({"msg": e.msg, "dados": dados}),
+                )?;
+                return Err(numero_devolvido(e, &pedido.n_dps, devolvido));
             }
-            (Err(e), Some(p)) => {
-                let mut p = p.clone();
-                marcar_falha(&self.prestador, &mut p, &e.msg, "fila");
-                return Err(substituicao_pendente(format!(
-                    "A SEFIN ainda não confirmou a substituição. A DPS está na fila em Consultar para conferência. {e}"
+            Err(e) => {
+                pedido.nunca_chegou = envio_nao_chegou(&e);
+                marcar_falha(&self.prestador, &mut pedido, &e.msg, "fila");
+                return Err(aviso_pendente(format!(
+                    "O envio ficou pendente. Confira a DPS na fila em Consultar. {e}"
                 )));
             }
-            (Err(e), None) => return Err(e),
         };
 
-        // ------------------------------------------------------------------
-        // A PARTIR DAQUI A NFS-e EXISTE NA SEFIN e o número foi consumido lá. NENHUM erro deste
-        // trecho pode virar "Falha na emissão": o usuário leria "falhou", reemitiria, e sairia
-        // uma nota DUPLICADA.
-        // ------------------------------------------------------------------
         let corpo = resposta.get("body").cloned().unwrap_or(Value::Null);
         let chave = chave_da_resposta(&corpo);
-        let pos_aceite = (|| -> Res<(Value, Value, bool)> {
-            if let Some(p) = subst.as_mut() {
-                p.chave.clone_from(&chave);
-                gravar_meta(&self.prestador, p, "fila")?;
-            }
-            let n: i64 = aparar(&montada.n_dps)
-                .parse()
-                .map_err(|_| Erro::valor(format!("nDPS emitido inválido: {}", montada.n_dps)))?;
-            let numeracao = self.avancar_numeracao(n)?;
-            let nota = self.receber_nota(&corpo, &montada.id_dps, &antiga)?;
-            let mut cofre_pendente = false;
-            if let Some(p) = &subst {
-                cofre_pendente = !concluir_substituicao(&self.prestador, &antiga, &chave)?;
-                retirar_da_fila(&self.prestador, &p.id, "fila")?;
-            }
-            Ok((numeracao, nota, cofre_pendente))
+        let pos_aceite = (|| -> Res<(Value, bool)> {
+            let mut aceito = pedido.clone();
+            aceito.chave.clone_from(&chave);
+            gravar_meta(&self.prestador, &aceito, "fila")?;
+            let nota = self.receber_nota(&corpo, &montada.id_dps, &antiga, Some(&assinado))?;
+            let cofre_pendente = !antiga.is_empty()
+                && !concluir_substituicao(&self.prestador, &antiga, &chave)?;
+            Ok((nota, cofre_pendente))
         })();
-        let (numeracao, nota, cofre_pendente) = match pos_aceite {
+        let (nota, cofre_pendente) = match pos_aceite {
             Ok(x) => x,
-            Err(e) => {
-                self.registro.evento(
-                    "get_nfse",
-                    "NFS-e ACEITA, mas o pós-aceite falhou",
-                    json!({ "chaveAcesso": chave, "nDPS": montada.n_dps, "error": e.msg }),
-                );
-                if subst.is_some() {
-                    // A linha já existia antes do envio. Se falhou ao gravar a chave, a próxima
-                    // conferência recupera a chave pelo ID da DPS.
-                    return Err(substituicao_pendente(format!(
-                        "O pós-envio da substituição ficou pendente. Confira a DPS na fila em Consultar. {e}"
-                    )));
-                }
-                if chave.is_empty() {
-                    // Sem chave não dá para enfileirar. Erro EXPLÍCITO: nunca sugerir reemissão.
-                    return Err(erro_de_emissao(
-                        format!(
-                            "A NFS-e FOI ACEITA pela SEFIN (HTTP {}) e o número {} JÁ foi consumido, mas o retorno não trouxe \
-                             a chave. NÃO REEMITA — confira na Consulta ou no portal da SEFIN. Detalhe: {e}",
-                            resposta
-                                .get("status_code")
-                                .map(texto_py)
-                                .unwrap_or_else(|| "None".into()),
-                            montada.n_dps
-                        ),
-                        Some(&self.registro.caminho()),
-                        Some(&montada.n_dps),
-                    ));
-                }
-                return Err(pendente(
-                    format!(
-                        "NFS-e ACEITA pela SEFIN (chave {chave}), mas o pós-aceite falhou: {e}"
-                    ),
-                    self.pendencia(
-                        &montada.n_dps,
-                        &montada.serie,
-                        &montada.id_dps,
-                        &assinado,
-                        None,
-                        &chave,
-                    ),
-                ));
+            // E0014 com outra DPS no lugar: o número já é de outra nota na SEFIN (por exemplo,
+            // emitida depois do backup que foi restaurado). Esta DPS não virou nota e não fica
+            // na fila; o número continua gasto, porque a outra nota o usa.
+            Err(e) if e.tipo == "DpsDivergente" && self.recuperada_e0014 => {
+                let erro = numero_de_outra_nota(&pedido.n_dps);
+                concluir_operacao(&self.prestador, &pedido.id, "fila", "rejeitada", &json!({"msg": erro.msg, "dados": erro.dados}))?;
+                return Err(erro);
             }
+            Err(e) => return Err(aviso_pendente(format!(
+                "O pós-envio ficou pendente. Confira a DPS na fila em Consultar. {e}"
+            ))),
         };
+        let n = numero_da_dps(&pedido.n_dps)?;
+        let numeracao = json!({
+            "last_dps_path": self.last_dps, "previous": anterior,
+            "requested": n, "written": n, "updated": true, "reason": "reservada_antes_do_envio",
+        });
         let mut resultado = json!({
             "build": { "idDps": montada.id_dps, "nDPS": montada.n_dps, "serie": montada.serie, "warnings": [], "unsigned_xml": "" },
             "validate": validacao_r,
@@ -1212,6 +1317,8 @@ impl Andamento {
         if cofre_pendente {
             resultado["subst_cofre_pendente"] = json!(true);
         }
+        concluir_operacao(&self.prestador, &pedido.id, "fila", "emitida", &resultado)
+            .map_err(|e| aviso_pendente(format!("A confirmação local ficou pendente. Confira a fila em Consultar. {e}")))?;
         self.registro
             .evento("run", "workflow finalizado", json!({}));
         self.registro.gravar(Some(true), None);
@@ -1259,7 +1366,7 @@ pub(crate) fn validar_leiaute_transmissao(codigo: &str, ambiente: &str) -> Res<(
     // numerado, assinado nem enviado.
     if crate::leiaute::e_condominio(codigo) {
         return Err(Erro::valor(
-            "Operações condominiais (99.05) ainda não foram liberadas no release 1 da NT 009. O cadastro permite prévia, mas não transmissão.",
+            "Operações condominiais (99.05) entram no release 3 da NT 009, previsto para 07/12/2026, e ainda não foram liberadas para envio. O cadastro permite prévia, mas não transmissão.",
         ));
     }
     if crate::leiaute::so_no_novo(codigo)
@@ -1274,14 +1381,23 @@ pub fn emitir_com(
     prestador: &str, tomador: &str, servico: &str, cert: &str,
     ambiente: &str, extra: &Forcados, form_lote: Option<&cadastro::ServicoForm>,
 ) -> Res<Value> {
-    emitir_com_preparo(prestador, tomador, servico, cert, ambiente, extra, form_lote, None)
+    emitir_com_preparo(prestador, tomador, servico, cert, ambiente, extra, form_lote, None, None)
 }
 
 pub(crate) fn emitir_com_preparo(
     prestador: &str, tomador: &str, servico: &str, cert: &str,
     ambiente: &str, extra: &Forcados, form_lote: Option<&cadastro::ServicoForm>,
     preparar: Option<&dyn Fn(Pendencia) -> Res<Value>>,
+    protocolo: Option<&str>,
 ) -> Res<Value> {
+    let _trava = travar();
+    let operacao = if let Some(protocolo) = protocolo {
+        let operacao = Operacao::nova(protocolo, &json!([tomador, servico, ambiente, extra]))?;
+        if let Some(resposta) = operacao.consultar(prestador)? {
+            return Ok(resposta);
+        }
+        Some(operacao)
+    } else { None };
     if cadastro::ambiente_rotulo(ambiente).is_none() {
         return Err(Erro::valor(format!(
             "Ambiente inválido: {}. Use '1' (produção) ou '2' (homologação).",
@@ -1327,7 +1443,6 @@ pub(crate) fn emitir_com_preparo(
         }
     }
 
-    let _trava = travar();
     let last_dps = cadastro::ensure_last_dps(prestador, ambiente)?;
     let (config_texto, cfg) =
         match config_final_e_texto(prestador, tomador, servico, Some(&form), ambiente, extra) {
@@ -1354,6 +1469,7 @@ pub(crate) fn emitir_com_preparo(
         ns_ds,
         registro: Registro::novo(),
         numero_atual: None,
+        operacao,
         recuperada_e0014: false,
     };
     match a.rodar(preparar, tomador, servico, &form.vServ) {
@@ -1382,15 +1498,17 @@ pub(crate) fn emitir_com_preparo(
                 json!({ "error": e.msg }),
             );
             a.registro.falhou(&e);
-            match e.tipo {
-                // já levam o que quem chamou precisa: não embrulhar
-                "TransmissionPending" | "EmissionRejected" | "SubstituicaoPendente" => Err(e),
-                _ => Err(erro_de_emissao(
+            let tipo_original = e.tipo;
+            let erro = match tipo_original {
+                "SubstituicaoPendente" | "EmissaoEmFila" => return Err(e),
+                "TransmissionPending" | "EmissionRejected" | "TomadorEmEmissao" => e,
+                _ => erro_de_emissao(
                     e.msg,
-                    Some(&a.registro.caminho()),
+                    None,
                     a.numero_atual.as_deref(),
-                )),
-            }
+                ),
+            };
+            Err(a.registro.anexar_ao_erro(erro, tipo_original))
         }
     }
 }
@@ -1399,9 +1517,9 @@ pub(crate) fn emitir_com_preparo(
 // Fila de contingência: DPS assinadas que NÃO puderam ser transmitidas (sem internet / SEFIN
 // fora). Mora no banco de dados (tabela pendente: a DPS assinada, a config final da emissão e
 // os dados da linha) — nada em pasta.
-// Enfileirar RESERVA a numeração (o contador do ambiente avança até o nDPS da DPS); cancelar
-// devolve o número SÓ se ele ainda for o topo do contador (senão vira lacuna — a NFS-e Nacional
-// não tem serviço de inutilização de DPS e tolera pulos de numeração).
+// Enfileirar reserva a numeração. O número só volta quando se sabe que a SEFIN não tem a DPS
+// (nenhuma tentativa chegou, a consulta confirmou a ausência com E2404, ou a SEFIN recusou um
+// envio sem tentativa anterior incerta); enquanto houver dúvida, ele fica com a DPS.
 // situacao: 'fila' (aguardando envio), 'cancelada' (tirada da fila pelo usuário) ou
 // 'descartada' (o usuário não quis enfileirar) — as duas últimas ficam só para auditoria.
 // --------------------------------------------------------------------------------------------- //
@@ -1429,6 +1547,10 @@ pub struct PendenteInfo {
     pub subst_xmotivo: String,
     /// O certificado que assinou a DPS ("" = fila antiga: o certificado padrão do prestador).
     pub cert: String,
+    pub reservada: bool,
+    /// true = nenhuma tentativa desta DPS pode ter sido processada pela SEFIN (o pedido nem saiu
+    /// ou ela respondeu 408/429). Falso por padrão: fila antiga e envio em curso são incertos.
+    pub nunca_chegou: bool,
 }
 
 fn meta_de(p: &PendenteInfo) -> String {
@@ -1447,62 +1569,511 @@ fn gravar_meta(prestador: &str, p: &PendenteInfo, situacao: &str) -> Res<()> {
     Ok(())
 }
 
-fn gravar_pendente(
+fn inserir_pendente(
+    con: &rusqlite::Connection,
     prestador: &str,
-    id: &str,
+    p: &PendenteInfo,
     situacao: &str,
-    meta: &str,
-    xml_bytes: &[u8],
+    xml: &[u8],
     config: &str,
 ) -> Res<()> {
-    let con = banco::conn()?;
-    let gravadas = con.execute(
-        "INSERT INTO pendente (prestador, id, situacao, meta, xml, config) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
-         ON CONFLICT(prestador,id,situacao) DO UPDATE SET meta=excluded.meta, xml=excluded.xml, config=excluded.config \
-         WHERE pendente.situacao <> 'fila' OR CASE WHEN json_valid(pendente.meta) \
-             THEN COALESCE(json_extract(pendente.meta, '$.subst_chave'), '') = '' ELSE 1 END",
-        params![prestador, id, situacao, meta, xml_bytes, config],
+    con.execute(
+        "INSERT INTO pendente (prestador,id,situacao,meta,xml,config) VALUES (?1,?2,?3,?4,?5,?6)",
+        params![prestador, p.id, situacao, meta_de(p), xml, config],
     )?;
-    if gravadas == 0 {
-        return Err(Erro::valor("Este número de DPS já está reservado para uma substituição na fila."));
+    Ok(())
+}
+
+pub(crate) fn tomador_em_emissao(
+    con: &rusqlite::Connection, prestador: &str, tomador: &str,
+) -> Res<bool> {
+    Ok(con.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pendente WHERE prestador=?1 AND situacao IN ('fila','lote')
+               AND CASE WHEN json_valid(meta) THEN json_extract(meta, '$.tomador') END=?2)
+             OR EXISTS(SELECT 1 FROM lote_reserva WHERE prestador=?1 AND tomador=?2)",
+        params![prestador, tomador],
+        |r| r.get(0),
+    )?)
+}
+
+pub(crate) fn reservar_dps_em(
+    con: &rusqlite::Connection, prestador: &str, p: &PendenteInfo, situacao: &str,
+    xml: &[u8], config: &str, contador: &str,
+) -> Res<i64> {
+    let n = numero_da_dps(&p.n_dps)?;
+    let anterior = banco::get_contador_em(con, contador)?.unwrap_or(0);
+    let reuso = cadastro::consumir_dps_livre_em(con, prestador, &p.tp_amb, cadastro::numero_da_serie(&p.serie)?, n)?;
+    if n <= anterior && !reuso {
+        return Err(Erro::novo(
+            "ConflitoDeRevisao",
+            "A numeração mudou ou esta DPS já foi reservada. Confira a fila e gere uma nova prévia.",
+        ));
+    }
+    if identidade_ocupada(con, prestador, p)? {
+        return Err(Erro::valor("Já existe uma DPS com esta identidade. Confira a fila de envio."));
+    }
+    inserir_pendente(con, prestador, p, situacao, xml, config)?;
+    banco::reservar_contador_em(con, contador, n)?;
+    Ok(anterior)
+}
+
+/// Outra DPS (na fila, enviada, cancelada para conferência ou rejeitada sem devolução) já tem
+/// este id ou este idDps. As DPS cujo número voltou não ocupam mais a identidade.
+fn identidade_ocupada(con: &rusqlite::Connection, prestador: &str, p: &PendenteInfo) -> Res<bool> {
+    Ok(con.query_row(
+        "SELECT EXISTS(SELECT 1 FROM pendente WHERE prestador=?1
+           AND situacao NOT GLOB 'lote_desreservada_*' AND instr(id, '~')=0
+           AND (id=?2 OR (CASE WHEN json_valid(meta) THEN json_extract(meta, '$.id_dps') END=?3
+                       AND CASE WHEN json_valid(meta) THEN json_extract(meta, '$.tp_amb') END=?4)))",
+        params![prestador, p.id, p.id_dps, p.tp_amb], |r| r.get(0),
+    )?)
+}
+
+// Chamado na transação que retira da fila do lote a DPS que a SEFIN não processou.
+pub(crate) fn liberar_numero_de_lote(
+    con: &rusqlite::Connection, prestador: &str, p: &PendenteInfo,
+) -> Res<()> {
+    let alteradas = con.execute(
+        "UPDATE pendente SET situacao='lote_desreservada_' || lower(hex(randomblob(8)))
+         WHERE prestador=?1 AND id=?2 AND situacao='lote'",
+        params![prestador, p.id],
+    )?;
+    if alteradas != 1 {
+        return Err(Erro::valor("Esta DPS mudou durante a conferência. Atualize o histórico do lote."));
+    }
+    cadastro::devolver_dps_em(con, prestador, &p.tp_amb, cadastro::numero_da_serie(&p.serie)?, numero_da_dps(&p.n_dps)?)
+}
+
+/// Tira da identidade ocupada uma DPS da fila que a SEFIN certamente não processou e devolve o
+/// número dela. A linha fica para o histórico, com o id marcado (`<id>~<aleatório>`), e a
+/// operação que a criou passa a apontar para esse id. Devolve false (e nada muda) se a DPS não
+/// está mais nessa situação: o número nunca volta duas vezes.
+fn devolver_dps_da_fila_em(
+    con: &rusqlite::Connection, prestador: &str, id: &str, situacao: &str,
+) -> Res<bool> {
+    let Some(p) = liberar_identidade_em(con, prestador, id, situacao)? else { return Ok(false) };
+    cadastro::devolver_dps_em(con, prestador, &p.tp_amb, cadastro::numero_da_serie(&p.serie)?, numero_da_dps(&p.n_dps)?)?;
+    Ok(true)
+}
+
+/// A linha da DPS deixa de ocupar o número: o id e o idDps ganham a marca `~<aleatório>` (o
+/// histórico continua, com a DPS assinada) e a operação que a criou passa a apontar para o id
+/// novo. Versões anteriores do Baiacu também deixam de vê-la como dona do número. Devolve a DPS
+/// como era, ou None se a linha não está nessa situação.
+fn liberar_identidade_em(
+    con: &rusqlite::Connection, prestador: &str, id: &str, situacao: &str,
+) -> Res<Option<PendenteInfo>> {
+    let meta: Option<String> = con.query_row(
+        "SELECT meta FROM pendente WHERE prestador=?1 AND id=?2 AND situacao=?3",
+        params![prestador, id, situacao], |r| r.get(0),
+    ).optional()?;
+    let Some(meta) = meta else { return Ok(None) };
+    let p: PendenteInfo = serde_json::from_str(&meta)?;
+    let sufixo: String = con.query_row("SELECT lower(hex(randomblob(8)))", [], |r| r.get(0))?;
+    let novo = format!("{id}~{sufixo}");
+    let mut dados: Value = serde_json::from_str(&meta)?;
+    dados["id"] = json!(novo);
+    if !p.id_dps.is_empty() {
+        dados["id_dps"] = json!(format!("{}~{sufixo}", p.id_dps));
+    }
+    dados["numero_devolvido"] = json!(true);
+    con.execute(
+        "UPDATE pendente SET id=?4, meta=?5 WHERE prestador=?1 AND id=?2 AND situacao=?3",
+        params![prestador, id, situacao, novo, jsonpy::dumps(&dados, jsonpy::Formato::UTF8)],
+    )?;
+    con.execute(
+        "UPDATE emissao_operacao SET dps=?3 WHERE prestador=?1 AND dps=?2",
+        params![prestador, id, novo],
+    )?;
+    Ok(Some(p))
+}
+
+// --------------------------------------------------------------------------------------------- //
+// Conferência da numeração com o Cofre
+// --------------------------------------------------------------------------------------------- //
+// O Cofre tem todas as NFS-e emitidas pelo prestador (o ADN distribui as emitidas por qualquer
+// sistema), e o XML de cada uma traz a DPS que a gerou. Com ele em dia, todo número da série em
+// uso que não virou nota e não está numa DPS ainda incerta pode voltar: o contador recua até a
+// maior DPS com nota, e os números abaixo dela que ficaram sem nota viram números livres (os
+// primeiros a ser usados).
+
+/// (número, série) de cada DPS do ambiente que virou NFS-e, pelas notas emitidas no Cofre, e
+/// quantas notas emitidas o Cofre tem no ambiente.
+fn dps_com_nota(prestador: &str, ambiente: &str) -> Res<(Vec<(i64, i64)>, usize)> {
+    // Uma conexão para todas as notas: abrir o Cofre a cada XML levava minutos com milhares.
+    let leitor = cofre::LeitorXml::novo()?;
+    let notas = leitor.emitidas(prestador, ambiente)?;
+    let campo = |nome: &str| regex::Regex::new(&format!(r"<(?:\w+:)?{nome}>\s*([0-9]+)\s*</(?:\w+:)?{nome}>")).unwrap();
+    let (re_amb, re_serie, re_numero) = (campo("tpAmb"), campo("serie"), campo("nDPS"));
+    let mut dps = Vec::new();
+    for (id, chave) in &notas {
+        let xml = leitor.xml(*id)?;
+        let texto = String::from_utf8_lossy(&xml);
+        let inf = texto.find("infDPS").map(|i| &texto[i..]).ok_or_else(|| Erro::valor(format!(
+            "A NFS-e {chave} do Cofre não traz a DPS que a gerou: não dá para conferir a numeração por ela."
+        )))?;
+        let ler = |re: &regex::Regex| re.captures(inf).and_then(|c| c[1].parse::<i64>().ok());
+        if ler(&re_amb).is_some_and(|amb| amb.to_string() != ambiente) {
+            continue;
+        }
+        let (Some(numero), Some(serie)) = (ler(&re_numero), ler(&re_serie)) else {
+            return Err(Erro::valor(format!(
+                "A NFS-e {chave} do Cofre está sem a série ou o número da DPS: não dá para conferir a numeração por ela."
+            )));
+        };
+        dps.push((numero, serie));
+    }
+    Ok((dps, notas.len()))
+}
+
+/// "87-129, 131" a partir de números em ordem.
+fn faixas(numeros: &[i64]) -> String {
+    let mut partes = Vec::new();
+    let mut i = 0;
+    while i < numeros.len() {
+        let inicio = numeros[i];
+        while i + 1 < numeros.len() && numeros[i + 1] == numeros[i] + 1 {
+            i += 1;
+        }
+        partes.push(if numeros[i] == inicio { inicio.to_string() } else { format!("{inicio}-{}", numeros[i]) });
+        i += 1;
+    }
+    partes.join(", ")
+}
+
+/// Confere a numeração de DPS do prestador no ambiente com o Cofre e, se `aplicar`, devolve os
+/// números que não viraram nota na série em uso (para a SEFIN, a DPS é única por série e número;
+/// notas de outras séries, como as do Emissor Nacional, não contam). Exige o Cofre em dia nesse
+/// ambiente. DPS que ainda podem ter chegado à SEFIN (na fila, em lote, canceladas aguardando
+/// conferência) prendem o número. Números abaixo de um salto manual da numeração não voltam.
+pub fn conferir_numeracao(prestador: &str, ambiente: &str, aplicar: bool) -> Res<Value> {
+    use std::collections::{BTreeMap, BTreeSet};
+    if cadastro::ambiente_rotulo(ambiente).is_none() {
+        return Err(Erro::valor("Ambiente de emissão inválido."));
+    }
+    let _trava = travar();
+    let sincronizado: Option<(String, i64)> = cofre::conn()?.query_row(
+        "SELECT quando, em_dia FROM cursor WHERE dono=?1 AND amb=?2",
+        params![prestador, ambiente], |r| Ok((r.get(0)?, r.get(1)?)),
+    ).optional()?;
+    let Some((sincronizado_em, 1)) = sincronizado else {
+        return Err(Erro::valor(
+            "Sincronize o Cofre deste prestador neste ambiente até ficar em dia antes de conferir a numeração.",
+        ));
+    };
+    let (com_nota, notas) = dps_com_nota(prestador, ambiente)?;
+    let mut con = banco::conn()?;
+    let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let serie = cadastro::serie_em(&tx, prestador, ambiente)?;
+    let mut notas_por_serie: BTreeMap<String, usize> = BTreeMap::new();
+    for (_, s) in &com_nota {
+        *notas_por_serie.entry(format!("{s:05}")).or_default() += 1;
+    }
+    let numeros_com_nota: BTreeSet<i64> = com_nota.iter().filter(|(_, s)| *s == serie).map(|(n, _)| *n).collect();
+    // As DPS guardadas da série: as que ainda podem ter chegado prendem o número; as demais
+    // (rejeitadas, canceladas com a ausência confirmada, descartadas, de lote arquivado) só o
+    // prendem se viraram nota.
+    let linhas: Vec<(String, String, String)> = {
+        let mut st = tx.prepare(
+            "SELECT id, situacao, meta FROM pendente WHERE prestador=?1 AND instr(id, '~')=0
+               AND situacao NOT GLOB 'lote_desreservada_*'",
+        )?;
+        st.query_map([prestador], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+            .collect::<Result<_, _>>()?
+    };
+    // Uma DPS tirada da fila que aguarda a conferência na SEFIN fica resolvida pelo Cofre quando
+    // a última tentativa foi bem antes da sincronização em dia: se tivesse virado nota, o ADN já
+    // a teria distribuído.
+    let quando = |texto: &str| chrono::NaiveDateTime::parse_from_str(texto.get(..19).unwrap_or(texto), "%Y-%m-%dT%H:%M:%S").ok();
+    let cofre_em_dia = quando(&sincronizado_em);
+    let resolvida_pelo_cofre = |p: &PendenteInfo| {
+        let tentativa = [&p.ultima_tentativa, &p.criado_em].into_iter().filter_map(|t| quando(t)).max();
+        matches!((tentativa, cofre_em_dia), (Some(t), Some(c)) if c - t >= chrono::Duration::hours(24))
+    };
+    let mut incertas = BTreeSet::new();
+    let mut conferidas_pelo_cofre = BTreeSet::new();
+    let mut guardadas: BTreeMap<i64, Vec<(String, String)>> = BTreeMap::new();
+    for (id, situacao, meta) in linhas {
+        let Ok(p) = serde_json::from_str::<PendenteInfo>(&meta) else { continue };
+        let (Ok(numero), Ok(s)) = (numero_da_dps(&p.n_dps), cadastro::numero_da_serie(&p.serie)) else { continue };
+        if p.tp_amb != ambiente || s != serie {
+            continue;
+        }
+        let sem_chave = p.chave.trim().is_empty();
+        if situacao == CANCELADA_CONFERIR && sem_chave && !numeros_com_nota.contains(&numero) && resolvida_pelo_cofre(&p) {
+            conferidas_pelo_cofre.insert(numero);
+            guardadas.entry(numero).or_default().push((id, situacao));
+        } else if matches!(situacao.as_str(), "fila" | "lote" | CANCELADA_CONFERIR | "emitida") || !sem_chave {
+            incertas.insert(numero);
+        } else {
+            guardadas.entry(numero).or_default().push((id, situacao));
+        }
+    }
+    let caminho = cadastro::last_dps_file(prestador, Some(ambiente));
+    let contador = banco::get_contador_em(&tx, &caminho)?.unwrap_or(0);
+    let piso = banco::get_contador_em(&tx, &format!("{caminho}#piso"))?.unwrap_or(0);
+    let proximo_antes = cadastro::proximo_dps_em(&tx, prestador, ambiente)?;
+    let presos: BTreeSet<i64> = numeros_com_nota.iter().chain(&incertas).copied().collect();
+    let maior_com_nota = numeros_com_nota.iter().next_back().copied().unwrap_or(0);
+    let novo_contador = presos.iter().next_back().copied().unwrap_or(0).max(piso - 1).max(0);
+    let livres: Vec<i64> = (piso.max(1)..novo_contador).filter(|n| !presos.contains(n)).collect();
+    let sem_nota: Vec<i64> = (piso.max(1)..=contador).filter(|n| !presos.contains(n)).collect();
+    // Os números que uma conferência anterior (ou uma recusa da SEFIN) já devolveu continuam
+    // livres: não contam de novo como devolvidos.
+    let ja_livres: BTreeSet<i64> = {
+        let mut st = tx.prepare(
+            "SELECT numero FROM dps_numero_livre WHERE prestador=?1 AND ambiente=?2 AND serie=?3",
+        )?;
+        st.query_map(params![prestador, ambiente, serie], |r| r.get(0))?.collect::<Result<_, _>>()?
+    };
+    let livres_conjunto: BTreeSet<i64> = livres.iter().copied().collect();
+    let devolvidos: Vec<i64> = sem_nota.iter().copied().filter(|n| !ja_livres.contains(n)).collect();
+    let continuam_livres: Vec<i64> = livres.iter().copied().filter(|n| ja_livres.contains(n)).collect();
+    // Devolvidos que viraram nota (por outro sistema, por exemplo) ou ainda podem ter chegado à
+    // SEFIN saem da lista; os acima do novo contador voltam pelo próprio contador.
+    let retirados: Vec<i64> = ja_livres
+        .iter()
+        .copied()
+        .filter(|n| !livres_conjunto.contains(n) && (presos.contains(n) || *n > contador))
+        .collect();
+    let muda = !devolvidos.is_empty() || !retirados.is_empty() || novo_contador != contador
+        || ja_livres.iter().any(|n| !livres_conjunto.contains(n));
+    if aplicar {
+        for numero in &sem_nota {
+            for (id, situacao) in guardadas.get(numero).into_iter().flatten() {
+                let situacao = if situacao == CANCELADA_CONFERIR {
+                    // Conferida pelo Cofre: o cancelamento fica confirmado, como na consulta.
+                    concluir_operacao_em(&tx, prestador, id, CANCELADA_CONFERIR, "cancelada", &Value::Null)?;
+                    "cancelada"
+                } else {
+                    situacao.as_str()
+                };
+                liberar_identidade_em(&tx, prestador, id, situacao)?;
+            }
+        }
+        tx.execute(
+            "DELETE FROM dps_numero_livre WHERE prestador=?1 AND ambiente=?2 AND serie=?3",
+            params![prestador, ambiente, serie],
+        )?;
+        for numero in &livres {
+            tx.execute(
+                "INSERT INTO dps_numero_livre (prestador, ambiente, serie, numero) VALUES (?1, ?2, ?3, ?4)",
+                params![prestador, ambiente, serie, numero],
+            )?;
+        }
+        banco::set_contador_em(&tx, &caminho, novo_contador)?;
+    }
+    let proximo_depois = if aplicar {
+        cadastro::proximo_dps_em(&tx, prestador, ambiente)?
+    } else {
+        livres.first().copied().unwrap_or(novo_contador + 1)
+    };
+    tx.commit()?;
+    if aplicar {
+        registro::info("emissao", &format!(
+            "Numeração conferida com o Cofre: ambiente {ambiente}, série {serie:05}, último reservado {contador} -> {novo_contador}, {} número(s) devolvido(s).",
+            devolvidos.len()
+        ));
+    }
+    Ok(json!({
+        "ambiente": ambiente,
+        "serie": format!("{serie:05}"),
+        "cofre_em_dia_desde": sincronizado_em,
+        "notas_no_cofre": notas,
+        "notas_por_serie": notas_por_serie,
+        "dps_com_nota_na_serie": numeros_com_nota.len(),
+        "maior_dps_com_nota": maior_com_nota,
+        // Só as que ainda não têm nota no Cofre: as que viraram nota já contam acima.
+        "dps_incertas": incertas.difference(&numeros_com_nota).collect::<Vec<_>>(),
+        "canceladas_conferidas_pelo_cofre": conferidas_pelo_cofre.iter().collect::<Vec<_>>(),
+        "contador_antes": contador,
+        "contador_depois": novo_contador,
+        "proximo_antes": proximo_antes,
+        "proximo_depois": proximo_depois,
+        "devolvidos": faixas(&devolvidos),
+        "quantidade_devolvida": devolvidos.len(),
+        "livres_abaixo": faixas(&livres),
+        "ja_devolvidos": faixas(&continuam_livres),
+        "quantidade_ja_devolvida": continuam_livres.len(),
+        "retirados": faixas(&retirados),
+        "quantidade_retirada": retirados.len(),
+        "muda": muda,
+        "piso": piso,
+        "aplicado": aplicar,
+    }))
+}
+
+
+/// Conclui a operação da DPS e, na mesma transação, devolve o número se `devolver`.
+fn concluir_e_devolver_se(
+    prestador: &str, id: &str, origem: &str, destino: &str, resultado: &Value, devolver: bool,
+) -> Res<bool> {
+    let mut con = banco::conn()?;
+    let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    // Só a conclusão que de fato tirou a DPS da situação de origem devolve o número.
+    let mudou = concluir_operacao_em(&tx, prestador, id, origem, destino, resultado)? == 1;
+    let devolvido = devolver && mudou && devolver_dps_da_fila_em(&tx, prestador, id, destino)?;
+    tx.commit()?;
+    Ok(devolvido)
+}
+
+fn concluir_operacao_e_devolver(
+    prestador: &str, id: &str, origem: &str, destino: &str, resultado: &Value,
+) -> Res<bool> {
+    concluir_e_devolver_se(prestador, id, origem, destino, resultado, true)
+}
+
+/// A recusa conta ao usuário que o número da DPS não foi gasto.
+/// A SEFIN tem outra DPS com este número (E0014 e o XML dela não é o desta DPS).
+fn numero_de_outra_nota(n_dps: &str) -> Erro {
+    Erro::novo(
+        "EmissionRejected",
+        format!("O número {n_dps} da DPS já foi usado na SEFIN por outra nota (por exemplo, emitida depois do backup que foi restaurado). Esta nota não foi emitida. Sincronize o Cofre e use Conferir numeração, em Configurações, para acertar o próximo número."),
+    )
+    .com_dados(json!({"status_code": 400, "numero_de_outra_nota": true, "body": {"erros": [{"Codigo": "E0014"}]}}))
+}
+
+fn numero_devolvido(e: Erro, n_dps: &str, devolvido: bool) -> Erro {
+    if !devolvido {
+        return e;
+    }
+    let mut e = com_dado(e, "numero_devolvido", json!(true));
+    e.msg = format!("{} A DPS nº {n_dps} não chegou a ser processada: o número volta para a próxima nota.", e.msg);
+    e
+}
+
+/// Numa recusa que é só de leiaute (E1235 que aponta o outro), grava o leiaute que a SEFIN pediu
+/// e diz isso na mensagem. Vale para o reenvio da fila e do lote, em que a DPS já vem assinada: ela
+/// fica recusada (a SEFIN não a processou), e as próximas notas já saem no leiaute certo.
+fn registrar_leiaute_pedido(tp_amb: &str, assinado: &[u8], mut e: Erro) -> Erro {
+    if e.tipo != "EmissionRejected" {
+        return e;
+    }
+    let novo_enviado = crate::leiaute::do_xml(assinado) == crate::leiaute::Leiaute::Novo;
+    if let Some(novo) = crate::leiaute::leiaute_pedido_pela_sefin(novo_enviado, e.dado("body"))
+        && crate::leiaute::lembrar_aceito(tp_amb, novo).is_ok()
+    {
+        crate::registro::aviso(
+            "emissao",
+            &format!("A SEFIN passou a exigir o leiaute {} da NFS-e (E1235, ambiente {tp_amb}).", if novo { "novo" } else { "anterior" }),
+        );
+        e.msg = format!(
+            "{} A SEFIN passou a exigir o leiaute {} da NFS-e: as próximas notas já saem nele.",
+            e.msg,
+            if novo { "novo (Nota Técnica 009)" } else { "anterior" }
+        );
+    }
+    e
+}
+
+/// Troca a DPS assinada guardada na reserva (a mesma DPS, montada de novo no leiaute que a SEFIN
+/// pediu), para a fila e o reenvio usarem a versão que foi de fato transmitida.
+fn atualizar_xml_reservado(prestador: &str, id: &str, xml: &[u8]) -> Res<()> {
+    let mudou = banco::conn()?.execute(
+        "UPDATE pendente SET xml=?3 WHERE prestador=?1 AND id=?2 AND situacao='fila'",
+        params![prestador, id, xml],
+    )?;
+    if mudou != 1 {
+        return Err(Erro::valor("A DPS reservada mudou durante o envio. Confira a fila em Consultar."));
     }
     Ok(())
 }
 
-fn reservar_substituicao(
-    prestador: &str,
-    p: &PendenteInfo,
-    xml: &[u8],
-    config: &str,
-    contador: &str,
-) -> Res<()> {
+fn reservar_avulsa(
+    prestador: &str, p: &PendenteInfo, xml: &[u8], config: &str, contador: &str,
+    operacao: Option<&Operacao>,
+) -> Res<i64> {
     let mut con = banco::conn()?;
     let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-    let ja_pendente: bool = tx.query_row(
-        "SELECT EXISTS(SELECT 1 FROM pendente WHERE prestador=?1 AND situacao IN ('fila', 'lote') \
-           AND (id=?2 OR CASE WHEN json_valid(meta) THEN json_extract(meta, '$.subst_chave') END=?3)) \
-         OR EXISTS(SELECT 1 FROM subst_pendente WHERE prestador=?1 AND chave_antiga=?3)",
-        params![prestador, p.id, p.subst_chave],
-        |r| r.get(0),
-    )?;
-    if ja_pendente {
-        return Err(substituicao_pendente("Já existe uma substituição pendente para esta nota ou para este número de DPS. Confira a fila em Consultar e sincronize o Cofre."));
+    if !p.subst_chave.is_empty() && nota_em_substituicao(&tx, prestador, &p.subst_chave)? {
+        return Err(substituicao_pendente("Já existe uma substituição pendente para esta nota. Confira a fila em Consultar e sincronize o Cofre."));
     }
-    tx.execute(
-        "INSERT INTO pendente (prestador, id, situacao, meta, xml, config) VALUES (?1, ?2, 'fila', ?3, ?4, ?5)",
-        params![prestador, p.id, meta_de(p), xml, config],
-    )?;
-    banco::reservar_contador_em(&tx, contador, numero_da_dps(&p.n_dps)?)?;
+    let anterior = reservar_dps_em(&tx, prestador, p, "fila", xml, config, contador)?;
+    if let Some(op) = operacao {
+        tx.execute(
+            "INSERT INTO emissao_operacao (prestador,protocolo,solicitacao,dps,situacao) VALUES (?1,?2,?3,?4,'fila')",
+            params![prestador, op.protocolo, op.solicitacao, p.id],
+        )?;
+    }
+    tx.commit()?;
+    Ok(anterior)
+}
+
+fn nota_em_substituicao(con: &rusqlite::Connection, prestador: &str, chave: &str) -> Res<bool> {
+    Ok(con.query_row(
+            "SELECT EXISTS(SELECT 1 FROM pendente WHERE prestador=?1 AND situacao IN ('fila','lote','cancelada_conferir')
+                          AND CASE WHEN json_valid(meta) THEN json_extract(meta, '$.subst_chave') END=?2)
+             OR EXISTS(SELECT 1 FROM subst_pendente WHERE prestador=?1 AND chave_antiga=?2)",
+        params![prestador, chave], |r| r.get(0),
+    )?)
+}
+
+/// Muda a situação da DPS; devolve quantas linhas mudaram (0 = ela já não estava nessa situação).
+fn arquivar_pendente(
+    con: &rusqlite::Connection, prestador: &str, id: &str, situacao: &str, destino: &str,
+) -> Res<usize> {
+    Ok(con.execute(
+        "UPDATE pendente SET situacao=?4 WHERE prestador=?1 AND id=?2 AND situacao=?3",
+        params![prestador, id, situacao, destino],
+    )?)
+}
+
+struct Operacao {
+    protocolo: String,
+    solicitacao: String,
+}
+
+impl Operacao {
+    fn nova(protocolo: &str, argumentos: &Value) -> Res<Self> {
+        if protocolo.len() != 32 || !protocolo.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(Erro::valor("O protocolo da emissão é inválido."));
+        }
+        Ok(Self {
+            protocolo: protocolo.to_ascii_lowercase(),
+            solicitacao: sha_hex(&serde_json::to_vec(argumentos)?),
+        })
+    }
+
+    fn consultar(&self, prestador: &str) -> Res<Option<Value>> {
+        let registro: Option<(String, String, String)> = banco::conn()?.query_row(
+            "SELECT solicitacao,situacao,resultado FROM emissao_operacao WHERE prestador=?1 AND protocolo=?2",
+            params![prestador, self.protocolo], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        ).optional()?;
+        let Some((solicitacao, situacao, resultado)) = registro else { return Ok(None); };
+        if solicitacao != self.solicitacao {
+            return Err(Erro::valor("Este protocolo já pertence a outro pedido de emissão."));
+        }
+        match situacao.as_str() {
+            "emitida" => Ok(Some(serde_json::from_str(&resultado)?)),
+            "rejeitada" => {
+                let erro: Value = serde_json::from_str(&resultado)?;
+                Err(Erro::novo("EmissionRejected", erro["msg"].as_str().unwrap_or("Emissão rejeitada."))
+                    .com_dados(erro["dados"].clone()))
+            }
+            "cancelada" | "cancelada_conferir" => Err(Erro::novo(
+                "EmissaoCancelada", "O envio deste pedido foi cancelado. Confira a DPS em Consultar.",
+            )),
+            _ => Err(Erro::novo("EmissaoEmFila", "Este pedido já está na fila. Confira a DPS em Consultar.")
+                .com_dados(json!({"protocolo": self.protocolo}))),
+        }
+    }
+}
+
+fn concluir_operacao(prestador: &str, id: &str, origem: &str, destino: &str, resultado: &Value) -> Res<()> {
+    let mut con = banco::conn()?;
+    let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    concluir_operacao_em(&tx, prestador, id, origem, destino, resultado)?;
     tx.commit()?;
     Ok(())
 }
 
-fn retirar_da_fila(prestador: &str, id: &str, situacao: &str) -> Res<()> {
-    banco::conn()?.execute(
-        "DELETE FROM pendente WHERE prestador=?1 AND id=?2 AND situacao=?3",
-        params![prestador, id, situacao],
+fn concluir_operacao_em(con: &rusqlite::Connection, prestador: &str, id: &str, origem: &str, destino: &str, resultado: &Value) -> Res<usize> {
+    let mudou = arquivar_pendente(con, prestador, id, origem, destino)?;
+    con.execute(
+        "UPDATE emissao_operacao SET situacao=?3,resultado=?4 WHERE prestador=?1 AND dps=?2 AND situacao=?5",
+        params![prestador, id, destino, resultado.to_string(), origem],
     )?;
-    Ok(())
+    Ok(mudou)
 }
 
 fn numero_da_dps(texto: &str) -> Res<i64> {
@@ -1527,13 +2098,28 @@ pub fn enqueue_pendente(
     subst: &Value,
 ) -> Res<PendenteInfo> {
     let (p, assinado) = preparar_pendente(prestador, tomador, servico, tomador_nome, valor, exc, subst)?;
-    gravar_pendente(prestador, &p.id, "fila", &meta_de(&p), &assinado, &exc.shadow_config)?;
-    // Reserva a numeração (nunca regride).
-    let caminho = cadastro::ensure_last_dps(prestador, &exc.tp_amb)?;
-    let n = numero_da_dps(&p.n_dps)?;
-    if n > cadastro::get_last_dps(prestador, Some(&exc.tp_amb))? {
-        banco::set_contador(&caminho, n)?;
+    let mut con = banco::conn()?;
+    let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let existente: Option<(String, Vec<u8>, String)> = tx.query_row(
+        "SELECT situacao,xml,meta FROM pendente WHERE prestador=?1
+           AND situacao NOT GLOB 'lote_desreservada_*' AND instr(id, '~')=0
+           AND (id=?2 OR (?3<>'' AND CASE WHEN json_valid(meta) THEN json_extract(meta, '$.id_dps') END=?3
+                             AND CASE WHEN json_valid(meta) THEN json_extract(meta, '$.tp_amb') END=?4))
+         ORDER BY CASE situacao WHEN 'fila' THEN 0 ELSE 1 END LIMIT 1",
+        params![prestador, p.id, p.id_dps, p.tp_amb], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    ).optional()?;
+    if let Some((situacao, xml, meta)) = existente {
+        if situacao == "fila" && xml == assinado {
+            return Ok(serde_json::from_str(&meta)?);
+        }
+        return Err(Erro::valor("Já existe uma DPS com esta identidade. A DPS original foi preservada."));
     }
+    let caminho = cadastro::last_dps_file(prestador, Some(&exc.tp_amb));
+    let numero = numero_da_dps(&p.n_dps)?;
+    cadastro::consumir_dps_livre_em(&tx, prestador, &p.tp_amb, cadastro::numero_da_serie(&p.serie)?, numero)?;
+    inserir_pendente(&tx, prestador, &p, "fila", &assinado, &exc.shadow_config)?;
+    banco::reservar_contador_em(&tx, &caminho, numero)?;
+    tx.commit()?;
     Ok(p)
 }
 
@@ -1577,6 +2163,8 @@ pub(crate) fn preparar_pendente(
         subst_cmotivo: campo("cMotivo"),
         subst_xmotivo: campo("xMotivo"),
         cert: exc.cert.clone(),
+        reservada: false,
+        nunca_chegou: exc.nunca_chegou,
     };
     Ok((p, assinado))
 }
@@ -1604,13 +2192,11 @@ pub fn arquivar_dps_descartada(
             "id": id, "n_dps": n.to_string(), "serie": exc.serie, "id_dps": exc.id_dps, "tp_amb": exc.tp_amb,
             "tomador": only_doc(tomador), "tomador_nome": tomador_nome, "descartado_em": agora_s(), "motivo": exc.mensagem,
         });
-        gravar_pendente(
-            prestador,
-            &id,
-            "descartada",
-            &jsonpy::dumps(&meta, jsonpy::Formato::UTF8),
-            &assinado,
-            &exc.shadow_config,
+        let con = banco::conn()?;
+        con.execute(
+            "INSERT INTO pendente (prestador,id,situacao,meta,xml,config) VALUES (?1,?2,'descartada',?3,?4,?5)
+             ON CONFLICT(prestador,id,situacao) DO NOTHING",
+            params![prestador, id, jsonpy::dumps(&meta, jsonpy::Formato::UTF8), assinado, exc.shadow_config],
         )?;
         Ok(true)
     };
@@ -1642,7 +2228,14 @@ pub(crate) fn list_pendentes_na(prestador: &str, situacao: &str) -> Res<Vec<Pend
             m.get("id")?;
             let texto: Map<String, Value> = m
                 .iter()
-                .map(|(k, x)| (k.clone(), Value::String(texto_py(x))))
+                .map(|(k, x)| {
+                    let valor = if matches!(k.as_str(), "reservada" | "nunca_chegou") {
+                        x.clone()
+                    } else {
+                        Value::String(texto_py(x))
+                    };
+                    (k.clone(), valor)
+                })
                 .collect();
             serde_json::from_value::<PendenteInfo>(Value::Object(texto)).ok()
         });
@@ -1672,7 +2265,9 @@ pub fn pendente_xml(prestador: &str, id: &str) -> Res<Vec<u8>> {
     let con = banco::conn()?;
     Ok(con
         .query_row(
-            "SELECT xml FROM pendente WHERE prestador=?1 AND id=?2 AND situacao='fila'",
+            "SELECT xml FROM pendente WHERE prestador=?1 AND id=?2
+               AND situacao IN ('fila','cancelada','cancelada_conferir')
+             ORDER BY CASE situacao WHEN 'fila' THEN 0 WHEN 'cancelada_conferir' THEN 1 ELSE 2 END LIMIT 1",
             params![prestador, id],
             |r| r.get::<_, Vec<u8>>(0),
         )
@@ -1680,77 +2275,114 @@ pub fn pendente_xml(prestador: &str, id: &str) -> Res<Vec<u8>> {
         .unwrap_or_default())
 }
 
-/// Tira a DPS da fila (ela fica guardada como 'cancelada', para auditoria) e tenta devolver o
-/// número: se o nDPS ainda é o TOPO do contador, o contador volta 1 e a próxima emissão
-/// REAPROVEITA o número; senão o número fica como lacuna.
-///
-/// RECUSA pendentes com `chave`: ali a SEFIN JÁ aceitou a nota e o número está consumido LÁ.
+const CANCELADA_CONFERIR: &str = "cancelada_conferir";
+
+/// Histórico de cancelamentos locais, separado da fila de reenvio.
+pub(crate) fn list_envios_cancelados(prestador: &str, ini: &str, fim: &str, ambiente: &str) -> Res<Vec<Value>> {
+    if prestador.is_empty() {
+        return Ok(Vec::new());
+    }
+    let con = banco::conn()?;
+    let mut st = con.prepare(
+        "WITH envios AS (
+            SELECT id, situacao, CASE WHEN json_valid(meta) THEN meta END AS dados
+            FROM pendente
+            WHERE prestador=?1 AND situacao IN ('cancelada','cancelada_conferir')
+         )
+         SELECT situacao, dados FROM envios
+         WHERE dados IS NOT NULL
+           AND (situacao='cancelada_conferir'
+                OR ((?2='' OR substr(dados ->> '$.criado_em', 1, 10)>=?2)
+                    AND (?3='' OR substr(dados ->> '$.criado_em', 1, 10)<=?3)))
+           AND (?4='' OR dados ->> '$.tp_amb'=?4)
+         ORDER BY (situacao='cancelada_conferir') DESC, dados ->> '$.criado_em' DESC, id DESC",
+    )?;
+    let linhas = st.query_map(params![prestador, ini, fim, ambiente], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut saida = Vec::new();
+    for linha in linhas {
+        let (estado, meta) = linha?;
+        if let Ok(p) = serde_json::from_str::<PendenteInfo>(&meta) {
+            let mut item = serde_json::to_value(p)?;
+            item["situacao_envio"] = json!(estado);
+            saida.push(item);
+        }
+    }
+    Ok(saida)
+}
+
+fn ler_envio(prestador: &str, id: &str, situacao: &str) -> Res<Option<PendenteInfo>> {
+    let meta: Option<String> = banco::conn()?.query_row(
+        "SELECT meta FROM pendente WHERE prestador=?1 AND id=?2 AND situacao=?3",
+        params![prestador, id, situacao],
+        |r| r.get(0),
+    ).optional()?;
+    meta.map(|m| serde_json::from_str(&m).map_err(Erro::from)).transpose()
+}
+
+fn consultar_envio_para_cancelamento(
+    prestador: &str, p: &PendenteInfo, situacao: &str,
+    trava: &std::sync::MutexGuard<'static, ()>,
+) -> Res<Value> {
+    let cert = if p.cert.is_empty() { cadastro::active_cert(prestador)? } else { p.cert.clone() };
+    recuperar_ou_transmitir_pendente(prestador, p, &cert, situacao, ModoReenvio::ConferirCancelamento, trava)
+}
+
+/// Cancela o envio local após a conferência ou após confirmação explícita de uma consulta inconclusiva.
 pub fn cancelar_pendente(prestador: &str, p: &PendenteInfo, forcar: bool) -> Res<Value> {
-    let _trava = travar(); // serializa com reenviar_pendente
-    let chave;
-    {
-        let con = banco::conn()?;
-        let meta: Option<String> = con
-            .query_row(
-                "SELECT meta FROM pendente WHERE prestador=?1 AND id=?2 AND situacao='fila'",
-                params![prestador, p.id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        let Some(meta) = meta else {
-            return Ok(json!({ "numero": p.n_dps, "reaproveitado": false, "ja_enviada": true }));
-        };
-        if serde_json::from_str::<PendenteInfo>(&meta)
-            .is_ok_and(|p| !p.subst_chave.is_empty())
-        {
-            return Err(Erro::valor("Esta DPS é de uma substituição pendente. Use Reenviar para conferir o resultado com a SEFIN."));
-        }
-        // relê a chave do BANCO, não do objeto da linha
-        chave = match serde_json::from_str::<Value>(&meta) {
-            Ok(v) if v.is_object() => {
-                let c = v
-                    .get("chave")
-                    .filter(|c| !c.is_null() && c.as_str() != Some(""))
-                    .map(texto_py)
-                    .unwrap_or_default();
-                aparar(&c).to_string()
-            }
-            _ => aparar(&p.chave).to_string(), // meta ilegível: usa o da linha
-        };
-        if !chave.is_empty() && !forcar {
-            return Err(Erro::valor(format!(
-                "Esta NFS-e JÁ foi aceita pela SEFIN (chave {chave}). O envio não pode ser cancelado — use Reenviar para \
-                 concluir apenas o download do XML."
-            )));
-        }
-        con.execute_batch("BEGIN")?;
-        let r = (|| -> Res<()> {
-            con.execute(
-                "DELETE FROM pendente WHERE prestador=?1 AND id=?2 AND situacao='cancelada'",
-                params![prestador, p.id],
-            )?;
-            con.execute("UPDATE pendente SET situacao='cancelada' WHERE prestador=?1 AND id=?2 AND situacao='fila'", params![prestador, p.id])?;
-            Ok(())
-        })();
-        match r {
-            Ok(()) => con.execute_batch("COMMIT")?,
+    let trava = travar();
+    let Some(atual) = ler_envio(prestador, &p.id, "fila")? else {
+        return Ok(json!({"ja_enviada": true}));
+    };
+    let destino = if atual.nunca_chegou && atual.chave.is_empty() {
+        // Nenhuma tentativa chegou à SEFIN: não há o que conferir lá.
+        "cancelada"
+    } else if forcar && atual.chave.is_empty() {
+        CANCELADA_CONFERIR
+    } else {
+        match consultar_envio_para_cancelamento(prestador, &atual, "fila", &trava) {
+            Ok(nota) => return Ok(json!({"situacao": "aprovada", "nota": nota})),
+            Err(e) if e.tipo == "DpsNaoLocalizada" => "cancelada",
             Err(e) => {
-                let _ = con.execute_batch("ROLLBACK");
-                return Err(e);
+                // A chave pode ter sido gravada pela própria conferência, mesmo sem o XML.
+                let aceita = ler_envio(prestador, &p.id, "fila")?
+                    .is_some_and(|registro| !registro.chave.trim().is_empty());
+                if aceita {
+                    return Err(Erro::novo("DpsJaAutorizada", format!(
+                        "A SEFIN já retornou a chave desta DPS. O XML ainda precisa ser recuperado. {e}"
+                    )));
+                }
+                return Ok(json!({"situacao": "consulta_inconclusiva", "motivo": e.msg}));
             }
         }
-    }
-    let mut reaproveitado = false;
-    if chave.is_empty() {
-        // com chave o número está consumido na SEFIN
-        if let Ok(n) = aparar(&p.n_dps).parse::<i64>() {
-            if cadastro::get_last_dps(prestador, Some(&p.tp_amb))? == n {
-                banco::set_contador(&cadastro::last_dps_file(prestador, Some(&p.tp_amb)), n - 1)?;
-                reaproveitado = true;
+    };
+    // "cancelada" = a SEFIN não tem a DPS (conferido ou nunca chegou): o número volta.
+    let devolvido = concluir_e_devolver_se(prestador, &p.id, "fila", destino, &Value::Null, destino == "cancelada")?;
+    Ok(json!({"situacao": destino, "reaproveitado": devolvido}))
+}
+
+/// Confere somente DPS retiradas da fila. Este caminho faz consultas e pode recuperar o XML.
+pub fn conferir_status_cancelado(prestador: &str, id: &str) -> Res<Value> {
+    let trava = travar();
+    let Some(atual) = ler_envio(prestador, id, CANCELADA_CONFERIR)? else {
+        return Ok(json!({"situacao": "atualizar"}));
+    };
+    match consultar_envio_para_cancelamento(prestador, &atual, CANCELADA_CONFERIR, &trava) {
+        Ok(nota) => Ok(json!({"situacao": "aprovada", "nota": nota})),
+        Err(e) if e.tipo == "DpsNaoLocalizada" => {
+            let devolvido = concluir_operacao_e_devolver(prestador, id, CANCELADA_CONFERIR, "cancelada", &Value::Null)?;
+            Ok(json!({"situacao": "cancelada", "reaproveitado": devolvido}))
+        }
+        Err(e) => {
+            if ler_envio(prestador, id, CANCELADA_CONFERIR)?
+                .is_some_and(|registro| !registro.chave.trim().is_empty())
+            {
+                return Ok(json!({"situacao": "aprovada_sem_xml", "motivo": e.msg}));
             }
+            Err(e)
         }
     }
-    Ok(json!({ "numero": p.n_dps, "reaproveitado": reaproveitado }))
 }
 
 fn marcar_falha(prestador: &str, p: &mut PendenteInfo, erro: &str, situacao: &str) {
@@ -1809,12 +2441,45 @@ enum ModoReenvio {
     Manual,
     Automatico,
     Conferir,
+    ConferirCancelamento,
 }
 
 fn entregar_pendente(
     prestador: &str, p: &PendenteInfo, cert: &str, situacao: &str, modo: ModoReenvio,
 ) -> Res<Value> {
-    let trava = travar();
+    let mut resultado = {
+        let trava = travar();
+        recuperar_ou_transmitir_pendente(prestador, p, cert, situacao, modo, &trava)?
+    };
+    if situacao != "fila" {
+        return Ok(resultado);
+    }
+    let ambiente = resultado["tp_amb"].as_str().unwrap_or_default();
+    let tomador = resultado["tomador"].as_str().unwrap_or_default();
+    let chave = resultado["chave"].as_str().unwrap_or_default();
+    // A fila já foi concluída. O e-mail roda fora da trava de emissão.
+    let email = (|| -> Res<Option<Value>> {
+        if crate::correio::get_email_settings(prestador)?.auto_para(ambiente) {
+            Ok(Some(crate::correio::enviar_nfse_email(prestador, tomador, chave, ambiente)?))
+        } else {
+            Ok(None)
+        }
+    })();
+    match email {
+        Ok(Some(envio)) => resultado["email"] = envio,
+        Ok(None) => {}
+        Err(e) => {
+            crate::registro::aviso("service", &format!("Fila concluiu a NFS-e {chave} mas o e-mail falhou: {e}"));
+            resultado["email"] = json!({ "sent": false, "error": e.msg });
+        }
+    }
+    Ok(resultado)
+}
+
+fn recuperar_ou_transmitir_pendente(
+    prestador: &str, p: &PendenteInfo, cert: &str, situacao: &str, modo: ModoReenvio,
+    _trava: &std::sync::MutexGuard<'static, ()>,
+) -> Res<Value> {
     let mut p = p.clone();
     let linha: Option<(Vec<u8>, Option<String>, String)> = {
         let con = banco::conn()?;
@@ -1885,26 +2550,55 @@ fn entregar_pendente(
         ns_ds,
         registro: Registro::novo(),
         numero_atual: None,
+        operacao: None,
         recuperada_e0014: false,
     };
     let antiga = only_chave(&a.cfg.val("subst", "chSubstda", &p.subst_chave));
-    let so_conferir = matches!(modo, ModoReenvio::Conferir)
+    let conferir_lote = situacao == "lote" && matches!(modo, ModoReenvio::Conferir);
+    let conferir_cancelamento = matches!(modo, ModoReenvio::ConferirCancelamento);
+    let so_conferir = conferir_cancelamento || matches!(modo, ModoReenvio::Conferir)
         || matches!(modo, ModoReenvio::Automatico) && !antiga.is_empty();
+    let mut iniciou_post = false;
+    // A SEFIN respondeu nesta chamada que a DPS não existe lá (E2404).
+    let mut ausencia_confirmada = false;
     let (oficial, chave) = {
         let feito = (|| -> Res<(Value, String)> {
             let mut chave = aparar(&p.chave).to_string();
-            if chave.is_empty() && (so_conferir || !antiga.is_empty()) {
+            if chave.is_empty() && p.nunca_chegou {
+                // Nenhuma tentativa chegou à SEFIN: ela não pode ter esta DPS, nem precisa ser
+                // consultada.
+                if so_conferir {
+                    return Err(Erro::novo("DpsNaoLocalizada", "A DPS não chegou a ser enviada à SEFIN."));
+                }
+            } else if chave.is_empty() && (so_conferir || p.reservada || !antiga.is_empty()) {
                 let consulta = a.consultar_dps(&p.id_dps, &p.tp_amb)?;
                 if sucesso(&consulta) {
-                    chave = chave_da_resposta(consulta.get("body").unwrap_or(&Value::Null));
+                    let encontrada = chave_da_resposta(&consulta["body"]);
+                    if encontrada.len() == 50 && encontrada.bytes().all(|byte| byte.is_ascii_digit()) {
+                        chave = encontrada;
+                    }
                 }
-                if chave.is_empty() && consulta["status_code"] == 404 {
+                // Um 404 genérico pode vir de uma rota incorreta. Para retirar uma DPS de
+                // lote e eventualmente reaproveitar o número, exija a resposta da SEFIN.
+                let status = consulta["status_code"].as_i64();
+                let ausencia_explicita = codigos_erro(&consulta["body"]).iter().any(|c| c == "E2404");
+                ausencia_confirmada = status == Some(404) && ausencia_explicita;
+                let nao_localizada = status == Some(404)
+                    && (!(conferir_lote || conferir_cancelamento) || ausencia_explicita);
+                if chave.is_empty() && nao_localizada {
                     if so_conferir {
                         return Err(Erro::novo("DpsNaoLocalizada", "A SEFIN não localizou a DPS."));
                     }
                     // Reenvio manual: a tentativa continua usando a mesma DPS assinada.
                 } else if chave.is_empty() {
-                    return Err(Erro::valor("A SEFIN não confirmou o estado da DPS. Tente novamente quando a consulta estiver disponível."));
+                    let detalhe = match status {
+                        Some(403) => "HTTP 403, acesso negado".to_string(),
+                        Some(codigo) => format!("HTTP {codigo}"),
+                        None => "resposta sem código HTTP".to_string(),
+                    };
+                    return Err(Erro::novo("DpsConsultaInconclusiva",
+                        format!("A consulta da DPS na SEFIN ficou inconclusiva ({detalhe})."),
+                    ).com_dados(json!({"status_code": status})));
                 }
             }
             if chave.is_empty() {
@@ -1919,13 +2613,21 @@ fn entregar_pendente(
                     "json do payload montado e validado localmente",
                     json!({ "payload_path": "", "dpsXmlGZipB64_len": payload_b64.len() }),
                 );
-                match a.enviar_ou_classificar(
-                    &payload_b64,
-                    &p.n_dps,
-                    &p.serie,
-                    &p.id_dps,
-                    &assinado,
-                ) {
+                // Invalida o resultado do POST anterior antes de tentar outro. Uma
+                // interrupção durante este envio deixa a DPS com resultado desconhecido.
+                let antes_nunca_chegou = p.nunca_chegou;
+                p.ultima_tentativa = agora_s();
+                p.ultimo_erro.clear();
+                p.nunca_chegou = false;
+                gravar_meta(prestador, &p, situacao)?;
+                iniciou_post = true;
+                // A SEFIN não tem esta DPS: nenhuma tentativa anterior chegou, ou ela acabou
+                // de confirmar a ausência. Uma recusa agora é a palavra final.
+                let sem_tentativa_anterior = antes_nunca_chegou || ausencia_confirmada;
+                let enviado = a
+                    .enviar_ou_classificar(&payload_b64, &p.n_dps, &p.serie, &p.id_dps, &assinado)
+                    .map_err(|e| registrar_leiaute_pedido(&p.tp_amb, &assinado, e));
+                match enviado {
                     Ok(r) => chave = chave_da_resposta(r.get("body").unwrap_or(&Value::Null)),
                     Err(e)
                         if e.tipo == "EmissionRejected"
@@ -1946,11 +2648,32 @@ fn entregar_pendente(
                             )));
                         }
                     }
-                    Err(e) if situacao == "fila" && !antiga.is_empty() && rejeicao_definitiva(&e) => {
-                        retirar_da_fila(prestador, &p.id, situacao)?;
+                    Err(e) if sem_tentativa_anterior && recusa_sem_processamento(&e) => {
+                        if situacao != "fila" {
+                            // O lote tira a DPS da fila dele e devolve o número na mesma
+                            // transação em que registra a falha da linha.
+                            return Err(com_dado(e, "dps_nao_processada", json!(true)));
+                        }
+                        let dados = if e.dado("status_code").as_i64() == Some(403) {
+                            json!({"status_code": 403})
+                        } else {
+                            json!(e.dados)
+                        };
+                        let devolvido = concluir_operacao_e_devolver(
+                            prestador, &p.id, situacao, "rejeitada", &json!({"msg": e.msg, "dados": dados}),
+                        )?;
+                        return Err(numero_devolvido(e, &p.n_dps, devolvido));
+                    }
+                    // A recusa não esclarece uma tentativa anterior que pode ter chegado: o
+                    // número fica com a DPS.
+                    Err(e) if situacao == "fila" && (!antiga.is_empty() || p.reservada) && rejeicao_definitiva(&e) => {
+                        concluir_operacao(prestador, &p.id, situacao, "rejeitada", &json!({"msg":e.msg,"dados":e.dados}))?;
                         return Err(e);
                     }
-                    Err(e) => return Err(e),
+                    Err(e) => {
+                        p.nunca_chegou = antes_nunca_chegou && envio_nao_chegou(&e);
+                        return Err(e);
+                    }
                 }
             }
             // Nota ACEITA na SEFIN: persiste a chave ANTES do download — se ele falhar, a próxima
@@ -1959,15 +2682,29 @@ fn entregar_pendente(
                 p.chave = chave.clone();
                 gravar_meta(prestador, &p, situacao)?;
             }
-            let oficial = a.receber_nota(&json!({ "chaveAcesso": chave }), &p.id_dps, &antiga)?;
+            let oficial = a.receber_nota(
+                &json!({ "chaveAcesso": chave }), &p.id_dps, &antiga,
+                (p.reservada || conferir_lote || conferir_cancelamento).then_some(&assinado),
+            )?;
             // o contador já foi reservado no enfileiramento; a atualização nunca regride
             a.avancar_numeracao(numero_da_dps(&p.n_dps)?)?;
             Ok((oficial, chave))
         })();
         match feito {
             Ok(x) => x,
+            // A nota com a chave obtida não é desta DPS: a SEFIN tem outra DPS com este número
+            // (o idDps é único lá), então esta nunca virou nota. Sai da fila como recusada; o
+            // número continua gasto pela outra nota. No lote, a recusa vai para a linha.
+            Err(e) if e.tipo == "DpsDivergente" && !conferir_cancelamento => {
+                let erro = numero_de_outra_nota(&p.n_dps);
+                if situacao == "fila" {
+                    concluir_operacao(prestador, &p.id, situacao, "rejeitada", &json!({"msg": erro.msg, "dados": erro.dados}))?;
+                }
+                return Err(erro);
+            }
             Err(e) => {
-                if !so_conferir {
+                // A falha de uma consulta não muda o que sabemos sobre o último POST.
+                if iniciou_post {
                     marcar_falha(prestador, &mut p, &e.msg, situacao);
                 }
                 return Err(e);
@@ -1979,42 +2716,25 @@ fn entregar_pendente(
     {
         let mut con = banco::conn()?;
         let tx = con.transaction()?;
-        tx.execute("UPDATE lote_envio SET estado='emitida', resultado=?3 WHERE prestador=?1 AND estado='fila' AND json_valid(resultado) AND resultado ->> '$.fila.id'=?2", params![prestador,p.id,json!({"chave":chave,"tp_amb":p.tp_amb,"official_nfse":oficial}).to_string()])?;
-        tx.execute(
-            "DELETE FROM pendente WHERE prestador=?1 AND id=?2 AND situacao=?3",
-            params![prestador, p.id, situacao],
-        )?;
+        if situacao == "lote" {
+            tx.execute(
+                "UPDATE lote_envio SET estado='emitida', resultado=?4
+                 WHERE prestador=?1 AND ambiente=?2 AND estado IN ('fila','conferir','enviando')
+                   AND json_valid(resultado) AND resultado ->> '$.fila.id'=?3",
+                params![prestador, p.tp_amb, p.id, json!({
+                    "chave": chave, "tp_amb": p.tp_amb, "official_nfse": oficial
+                }).to_string()],
+            )?;
+        }
+        concluir_operacao_em(&tx, prestador, &p.id, situacao, "emitida", &json!({"official_nfse":oficial,"log_path":a.registro.caminho(),"subst_cofre_pendente":subst_pendente}))?;
+        if situacao == "lote" {
+            crate::lotes::liberar_execucoes_concluidas(&tx, prestador)?;
+        }
         tx.commit()?;
     }
-    drop(trava);
     let mut resultado = json!({ "official_nfse": oficial, "log_path": a.registro.caminho(), "chave": chave, "tp_amb": p.tp_amb, "tomador": p.tomador });
     if subst_pendente {
         resultado["subst_cofre_pendente"] = json!(true);
-    }
-    if situacao == "lote" {
-        return Ok(resultado);
-    }
-    // SMTP fora da trava de emissão: a nota já foi concluída e retirada da fila.
-    // A falha do e-mail é informada sem transformar uma emissão aceita em pendência.
-    let email = (|| -> Res<Option<Value>> {
-        if crate::correio::get_email_settings(prestador)?.auto_para(&p.tp_amb) {
-            Ok(Some(crate::correio::enviar_nfse_email(
-                prestador, &p.tomador, &chave, &p.tp_amb,
-            )?))
-        } else {
-            Ok(None)
-        }
-    })();
-    match email {
-        Ok(Some(envio)) => resultado["email"] = envio,
-        Ok(None) => {}
-        Err(e) => {
-            crate::registro::aviso(
-                "service",
-                &format!("Fila concluiu a NFS-e {chave} mas o e-mail falhou: {e}"),
-            );
-            resultado["email"] = json!({ "sent": false, "error": e.msg });
-        }
     }
     Ok(resultado)
 }
@@ -2358,6 +3078,10 @@ pub fn cancelar_nfse(
     ambiente: &str,
 ) -> Res<Value> {
     let chave = only_chave(chave);
+    let _trava = travar();
+    if nota_em_substituicao(&banco::conn()?, prestador, &chave)? {
+        return Err(substituicao_pendente("Esta nota tem uma substituição pendente. Confira o envio antes de cancelar."));
+    }
     let mut tp_amb = aparar(ambiente).to_string();
     if cadastro::ambiente_rotulo(&tp_amb).is_none() {
         tp_amb = ambiente_from_xml(&chave, prestador)?;

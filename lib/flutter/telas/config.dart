@@ -17,7 +17,7 @@ import '../app/atualizacao.dart';
 import '../app/doacao.dart' show BotaoContribuir;
 import '../app/logs.dart' show exportarLogsSuporte, diasLogsSuporte;
 import '../app/prestador_novo.dart' show tiposDocumento;
-import '../acesso/acesso.dart' show metaAnimacaoLogin;
+import '../acesso/acesso.dart' show chaveAnimacaoLogin, metaAnimacaoLogin;
 import '../app/sistema.dart' show abrirEndereco, abrirCaminho;
 import '../editor/editor_rico.dart';
 import '../kit/arquivos.dart';
@@ -26,6 +26,7 @@ import '../kit/contorno_campo.dart' show PadraoControles;
 import '../kit/flet.dart';
 import '../kit/formatos.dart';
 import '../kit/tamanhos_arquivo.dart';
+import '../nucleo.dart' show Nucleo, Preferencias;
 import '../tema.dart';
 import 'cofre.dart' show intervaloTexto;
 
@@ -59,6 +60,16 @@ const _textoSenhaMestra =
 
 const _metaPdfNativo =
     'ui.pdf_nativo'; // "0" = abrir PDF no leitor padrão do Windows
+
+/// Dica dos controles que, no modo cliente, ficam só com o servidor.
+const _soNoServidor = 'No modo cliente, isto só pode ser feito no servidor.';
+
+/// Dica do que o servidor configura para todos os computadores.
+const _configuradoNoServidor = 'Configurado no Baiacu NFS-e Server.';
+
+/// Dica da numeração travada pelo servidor.
+const _ambienteFixo =
+    'O servidor mantém ambiente, série e número iguais em todos os computadores.';
 
 /// (chave, rótulo) dos percentuais de tributos do prestador.
 const _tributosPrestador = [
@@ -198,13 +209,37 @@ class ConfigState extends State<TelaConfig> {
 
   void _entrar() {
     if (!app.temPermissao('config')) return;
+    unawaited(app.atualizarRegrasServidor().then((_) {
+      if (mounted) {
+        for (final c in _cartoes) {
+          c.redesenhar();
+        }
+      }
+    }));
     if (_montada && _montadaPara == app.prestador) {
       unawaited(_inicializacao.ler());
       return;
     }
+    final tempo = Stopwatch()..start();
     _montar();
+    final montagem = tempo.elapsedMilliseconds;
     if (mounted) setState(() {});
+    // Até o primeiro quadro desenhado com os cartões: se passou do limite, o log diz quanto foi
+    // (e quanto disso foi a montagem, que inclui as leituras imediatas do núcleo).
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final total = tempo.elapsedMilliseconds;
+      if (total >= _limiteAberturaMs) {
+        unawaited(
+          registrar(
+            'Configurações demorou $total ms para abrir (montagem dos cartões: $montagem ms).',
+            nivel: 'warning',
+          ),
+        );
+      }
+    });
   }
+
+  static const _limiteAberturaMs = 300;
 
   /// A próxima entrada na tela a monta de novo (ex.: o certificado mudou).
   void invalidar() => _montadaPara = null;
@@ -405,7 +440,10 @@ class ConfigState extends State<TelaConfig> {
           await chamar<Object?>('cofre.limpar_temporarios', {
             'mais_velhos_que_s': 0,
           });
-          await chamar<Object?>('cofre.compactar_arquivo');
+          // No modo cliente, o banco de notas é do servidor, que cuida dele.
+          if (!Nucleo.modoCliente) {
+            await chamar<Object?>('cofre.compactar_arquivo');
+          }
         } catch (e) {
           // o prestador já foi apagado; isto é faxina
           registrar(
@@ -581,7 +619,7 @@ class ConfigState extends State<TelaConfig> {
           tem ? painel([_email!]) : const Ct(),
           tem ? painel([_pdf]) : const Ct(),
           painel([if (tem) _geral, _inicializacao]),
-        ],
+        ], idLayout: 'Abas.config.outros',
       ),
     );
     final geral = Ct(
@@ -603,7 +641,7 @@ class ConfigState extends State<TelaConfig> {
           painel([_atualizacao]),
           painel([_emissao, _tabelas]),
           painel([_logs]),
-        ],
+        ], idLayout: 'Abas.config.geral',
       ),
     );
     return col(
@@ -640,7 +678,7 @@ class ConfigState extends State<TelaConfig> {
               outros,
               geral,
               painel([_apoio]),
-            ],
+            ], idLayout: 'Abas.config.principal',
           ),
         ),
       ],
@@ -693,11 +731,11 @@ class _CartaoGeral extends _Cartao {
     app.exigirPermissao('config.geral', () {
       final ativado = valor == true;
       try {
-        ja<Object?>('banco.set_meta', {
-          'chave': metaMinimizarAoFechar,
-          'prestador': app.prestador,
-          'valor': ativado ? '1' : '0',
-        });
+        Preferencias.gravarJa(
+          metaMinimizarAoFechar,
+          ativado ? '1' : '0',
+          prestador: app.prestador,
+        );
         app.minimizarAoFechar = ativado;
         redesenhar();
       } catch (e) {
@@ -855,11 +893,14 @@ class _Edicao {
     return true;
   }
 
-  List<Widget> botoes() => [
+  /// `bloqueio`: motivo de a edição estar indisponível (vira a dica do botão desabilitado).
+  List<Widget> botoes({String? bloqueio}) => [
     if (travado)
       Botao.contorno(
         rotuloEditar,
         icone: Icons.edit,
+        desabilitado: bloqueio != null,
+        dica: bloqueio,
         aoClicar: () =>
             dono.app.exigirPermissao(permissao, _destravar, titulo: titulo),
         largura: TamanhosConfiguracoes.botaoEditar.largura,
@@ -1314,7 +1355,7 @@ class _CartaoTributos extends _Cartao {
         foco: foco,
         rotulo: rotulo,
         largura: TamanhosConfiguracoes.campoRotulo.largura,
-        textoSufixo: const Text('%'),
+        textoSufixo: const Tx('%', idLayout: 'Texto.config.texto1358'),
         mascara: pctVirgula,
         desabilitado: t,
         altura: TamanhosConfiguracoes.campoRotulo.altura,
@@ -2287,6 +2328,7 @@ class _CartaoAmbiente extends _Cartao {
   final _serie = TextEditingController();
   final _focoSerie = FocusNode();
   final _prox = TextEditingController();
+  int? _proximoVisto;
 
   // Os campos começam TRAVADOS; o botão Editar (senha nível 3) libera a edição.
   bool _travado = true;
@@ -2300,8 +2342,12 @@ class _CartaoAmbiente extends _Cartao {
     super.descartar();
   }
 
+  /// O ambiente em que esta tela está. No modo cliente, o deste computador (ou o fixado pelo
+  /// servidor); no normal, o gravado no prestador.
   String? _gravado() => app.prestador.isEmpty
       ? null
+      : Nucleo.modoCliente
+      ? app.ambiente
       : ja<String>('cadastro.get_ambiente', {'prestador': app.prestador});
 
   /// Puxa a série/numeração do ambiente selecionado (antes de salvar).
@@ -2309,14 +2355,18 @@ class _CartaoAmbiente extends _Cartao {
     if (app.prestador.isEmpty) {
       _serie.text = '';
       _prox.text = '';
+      _proximoVisto = null;
       return;
     }
     _serie.text = ja<String>('cadastro.get_serie', {
       'prestador': app.prestador,
       'ambiente': ambiente,
     });
-    _prox.text =
-        '${ja<num>('cadastro.get_proximo_dps', {'prestador': app.prestador, 'ambiente': ambiente})}';
+    _proximoVisto = ja<int>('cadastro.get_proximo_dps', {
+      'prestador': app.prestador,
+      'ambiente': ambiente,
+    });
+    _prox.text = '$_proximoVisto';
   }
 
   void _destravar() {
@@ -2336,31 +2386,35 @@ class _CartaoAmbiente extends _Cartao {
       // sido salva quando o erro aparecesse (salvamento pela metade).
       final digitos = soDigitos(_prox.text);
       final prox = digitos.isEmpty ? BigInt.zero : BigInt.parse(digitos);
-      if (prox < BigInt.one) {
-        app.toast('O próximo nº de DPS deve ser >= 1.', erro: true);
+      if (prox < BigInt.one || !prox.isValidInt) {
+        app.toast('Informe um próximo número de DPS válido.', erro: true);
         return;
       }
-      ja<Object?>('cadastro.set_serie', {
+      ja<Object?>('cadastro.salvar_numeracao', {
         'prestador': app.prestador,
         'ambiente': ambiente,
         'serie': _serie.text,
-      });
-      ja<Object?>('cadastro.set_proximo_dps', {
-        'prestador': app.prestador,
-        'ambiente': ambiente,
-        'proximo': prox.isValidInt ? prox.toInt() : double.parse('$prox'),
-      });
-      ja<Object?>('cadastro.set_ambiente', {
-        'prestador': app.prestador,
-        'ambiente': ambiente,
+        'proximo': prox.toInt(),
+        'proximo_visto': _proximoVisto,
       });
     } catch (e) {
       app.toast('$e', erro: true);
       return;
     }
-    app.ambiente = ja<String>('cadastro.get_ambiente', {
-      'prestador': app.prestador,
-    });
+    _proximoVisto = int.parse(soDigitos(_prox.text));
+    if (Nucleo.modoCliente) {
+      // O ambiente vale só para este computador; série e número ficam no servidor.
+      try {
+        Preferencias.gravarJa('ambiente.${app.prestador}', ambiente);
+      } catch (e) {
+        app.toast('Não foi possível guardar o ambiente neste computador: $e', erro: true);
+      }
+      app.ambiente = ambiente;
+    } else {
+      app.ambiente = ja<String>('cadastro.get_ambiente', {
+        'prestador': app.prestador,
+      });
+    }
     registrar(
       'Ambiente/numeração salvos (prestador=${app.prestador} ambiente=$ambiente '
       'série=${_serie.text} próx=${_prox.text})',
@@ -2369,6 +2423,180 @@ class _CartaoAmbiente extends _Cartao {
     _travado = true; // volta a travar após salvar
     redesenhar();
     app.atualizar(); // a faixa do ambiente fica fora deste cartão
+  }
+
+  /// Confere a numeração do ambiente escolhido com as notas do Cofre, sem mudar nada, e mostra
+  /// o resultado. Os números só voltam se o usuário confirmar na janela.
+  void _conferirNumeracao() {
+    if (app.prestador.isEmpty) return;
+    final prestador = app.prestador;
+    final ambiente = _amb.valor ?? ambProducao;
+    final h = app.toastProgresso('Conferindo a numeração com o Cofre…');
+    app.emSegundoPlano(() async {
+      try {
+        final r = await chamar<Map<String, dynamic>>('emissao.conferir_numeracao', {
+          'prestador': prestador,
+          'ambiente': ambiente,
+          'aplicar': false,
+        });
+        app.toastFim(h, 'Numeração conferida com o Cofre.');
+        if (_vivo && prestador == app.prestador) {
+          _mostrarConferencia(prestador, ambiente, r);
+        }
+      } catch (e) {
+        app.toastFim(h, '$e', erro: true);
+      }
+    });
+  }
+
+  void _mostrarConferencia(
+    String prestador,
+    String ambiente,
+    Map<String, dynamic> r,
+  ) {
+    final quantidade = (r['quantidade_devolvida'] as num?)?.toInt() ?? 0;
+    // Sem o campo (núcleo antigo), vale a quantidade devolvida.
+    final muda = r['muda'] as bool? ?? quantidade > 0;
+    final jaDevolvidos = '${r['ja_devolvidos'] ?? ''}';
+    final retirados = '${r['retirados'] ?? ''}';
+    final serie = '${r['serie'] ?? ''}';
+    final daSerie = (r['dps_com_nota_na_serie'] as num?)?.toInt() ?? 0;
+    final porSerie = (r['notas_por_serie'] as Map?) ?? const {};
+    final outras = porSerie.entries
+        .where((e) => e.key != serie)
+        .map((e) => '${e.key} (${e.value})')
+        .join(', ');
+    String lista(Object? v) => ((v as List?) ?? const []).join(', ');
+    final incertas = lista(r['dps_incertas']);
+    final confirmadas = lista(r['canceladas_conferidas_pelo_cofre']);
+    final livres = '${r['livres_abaixo'] ?? ''}';
+    final linhas = <String>[
+      '${ambRotulos[ambiente]}, série $serie. Cofre em dia desde '
+          '${dataHora('${r['cofre_em_dia_desde'] ?? ''}')}.',
+      daSerie == 0
+          ? 'Nenhuma nota desta série no Cofre.'
+          : '$daSerie nota(s) desta série no Cofre. A maior DPS com nota é a '
+                '${r['maior_dps_com_nota']}.',
+      if (outras.isNotEmpty)
+        'Notas de outras séries, que não contam aqui: $outras.',
+      if (incertas.isNotEmpty)
+        'Continuam com o número, porque ainda podem ter chegado à SEFIN: DPS $incertas.',
+      if (confirmadas.isNotEmpty)
+        'Envios cancelados que o Cofre confirma que não viraram nota: DPS $confirmadas.',
+      if (!muda) ...[
+        'A numeração já confere com o Cofre: nenhum número novo a devolver.',
+        if (jaDevolvidos.isNotEmpty)
+          'Já devolvidos, à espera de uso: $jaDevolvidos. Eles são usados antes dos números '
+              'novos.',
+        'Último número reservado: ${r['contador_antes']}. Próxima DPS: ${r['proximo_antes']}.',
+      ] else ...[
+        if (quantidade > 0) 'Voltam $quantidade número(s): ${r['devolvidos']}.',
+        if (jaDevolvidos.isNotEmpty)
+          'Continuam devolvidos, à espera de uso: $jaDevolvidos.',
+        if (retirados.isNotEmpty)
+          'Saem dos devolvidos, porque viraram nota ou ainda podem ter chegado à SEFIN: '
+              '$retirados.',
+        'Último número reservado: ${r['contador_antes']} → ${r['contador_depois']}. '
+            'Próxima DPS: ${r['proximo_depois']}.',
+        if (livres.isNotEmpty)
+          'Os números sem nota abaixo da última DPS com nota ($livres) são usados primeiro.',
+      ],
+    ];
+    final fixo = app.ambienteFixo;
+
+    void devolver() {
+      app.fecharDialogo();
+      final h = app.toastProgresso('Devolvendo os números…');
+      app.emSegundoPlano(() async {
+        try {
+          final feito = await chamar<Map<String, dynamic>>(
+            'emissao.conferir_numeracao',
+            {'prestador': prestador, 'ambiente': ambiente, 'aplicar': true},
+          );
+          registrar(
+            'Numeração conferida com o Cofre e ajustada (prestador=$prestador '
+            'ambiente=$ambiente devolvidos=${feito['quantidade_devolvida']})',
+          );
+          final voltaram = (feito['quantidade_devolvida'] as num?)?.toInt() ?? 0;
+          app.toastFim(
+            h,
+            voltaram > 0
+                ? 'Numeração ajustada: $voltaram número(s) voltaram. '
+                      'Próxima DPS: ${feito['proximo_depois']}.'
+                : 'Numeração ajustada. Próxima DPS: ${feito['proximo_depois']}.',
+          );
+          if (_vivo && _travado && prestador == app.prestador) {
+            _carregar(_amb.valor ?? ambProducao);
+            redesenhar();
+          }
+        } catch (e) {
+          app.toastFim(h, '$e', erro: true);
+        }
+      });
+    }
+
+    final d = Dialogo(
+      titulo: (_) => LinhaTitulo([
+        const Icon(Icons.fact_check_outlined),
+        textoTitulo('Conferir numeração'),
+      ], espaco: 10),
+      largura: 560,
+      conteudo: (_) => col(
+        [
+          for (final texto in linhas)
+            Tx(
+              texto,
+              largura: TamanhosConfiguracoes.rotuloConferenciaNumeracao.largura,
+              altura: TamanhosConfiguracoes.rotuloConferenciaNumeracao.altura,
+              idLayout: 'TamanhosConfiguracoes.rotuloConferenciaNumeracao',
+            ),
+          Tx(
+            'Nada é enviado à SEFIN: a conferência usa as notas que o Cofre já baixou. Se este '
+            'prestador emitiu notas por outro sistema depois da última sincronização, '
+            'sincronize o Cofre antes.',
+            tam: Letra.apoio,
+            cor: Colors.grey.shade700,
+            largura: TamanhosConfiguracoes.rotuloConferenciaNumeracaoNota.largura,
+            altura: TamanhosConfiguracoes.rotuloConferenciaNumeracaoNota.altura,
+            idLayout: 'TamanhosConfiguracoes.rotuloConferenciaNumeracaoNota',
+          ),
+        ],
+        justa: true,
+        espaco: 10,
+        idLayout: 'Grupo.config.col.conferirNumeracao',
+      ),
+      acoes: (_) => [
+        if (!muda)
+          Botao(
+            'Fechar',
+            aoClicar: app.fecharDialogo,
+            largura: TamanhosConfiguracoes.botaoCancelar.largura,
+            altura: TamanhosConfiguracoes.botaoCancelar.altura,
+            idLayout: 'TamanhosConfiguracoes.botaoCancelar',
+          )
+        else ...[
+          Botao.texto(
+            'Cancelar',
+            aoClicar: app.fecharDialogo,
+            largura: TamanhosConfiguracoes.botaoCancelar.largura,
+            altura: TamanhosConfiguracoes.botaoCancelar.altura,
+            idLayout: 'TamanhosConfiguracoes.botaoCancelar',
+          ),
+          Botao(
+            quantidade > 0 ? 'Devolver $quantidade número(s)' : 'Ajustar a numeração',
+            icone: Icons.undo,
+            desabilitado: fixo,
+            dica: fixo ? _ambienteFixo : null,
+            aoClicar: devolver,
+            largura: TamanhosConfiguracoes.botaoDevolverNumeros.largura,
+            altura: TamanhosConfiguracoes.botaoDevolverNumeros.altura,
+            idLayout: 'TamanhosConfiguracoes.botaoDevolverNumeros',
+          ),
+        ],
+      ],
+      idLayout: 'Janela.config.Dialogo.conferirNumeracao',
+    );
+    app.mostrarDialogo(d);
   }
 
   /// Sai da edição SEM salvar (troca de aba/tela ou Esc): os campos voltam ao que está
@@ -2387,12 +2615,21 @@ class _CartaoAmbiente extends _Cartao {
   @override
   Widget construir(BuildContext context) {
     final t = _travado;
+    final fixo = app.ambienteFixo;
     return _moldura([
       _tituloCartao('Ambiente e numeração'),
       _nota(
         'Cada ambiente tem a própria série e numeração. Para alterar, clique em Editar. '
         'Trocar o ambiente carrega os valores correspondentes.',
       ),
+      if (Nucleo.modoCliente)
+        _nota(
+          fixo
+              ? '$_ambienteFixo Para mudar, o administrador libera a opção no servidor.'
+              : 'O ambiente vale só para este computador. A série e a numeração de cada '
+                    'ambiente são do prestador, no servidor: ele reserva cada número na hora '
+                    'da emissão, sem repetir entre os computadores.',
+        ),
       lin(
         [
           ListaSuspensa(
@@ -2446,7 +2683,8 @@ class _CartaoAmbiente extends _Cartao {
           Botao.contorno(
             'Editar',
             icone: Icons.edit,
-            desabilitado: app.prestador.isEmpty,
+            desabilitado: app.prestador.isEmpty || fixo,
+            dica: fixo ? _ambienteFixo : null,
             aoClicar: () => app.exigirPermissao('config.ambiente', _destravar),
             largura: TamanhosConfiguracoes.botaoEditar2.largura,
             altura: TamanhosConfiguracoes.botaoEditar2.altura,
@@ -2461,6 +2699,20 @@ class _CartaoAmbiente extends _Cartao {
                 TamanhosConfiguracoes.botaoSalvarAmbienteENumeracao.largura,
             altura: TamanhosConfiguracoes.botaoSalvarAmbienteENumeracao.altura,
             idLayout: 'TamanhosConfiguracoes.botaoSalvarAmbienteENumeracao',
+          ),
+        if (t)
+          Botao.contorno(
+            'Conferir numeração',
+            icone: Icons.fact_check_outlined,
+            desabilitado: app.prestador.isEmpty,
+            dica:
+                'Confere a numeração com as notas do Cofre e devolve os números que não '
+                'viraram nota.',
+            aoClicar: () =>
+                app.exigirPermissao('config.ambiente', _conferirNumeracao),
+            largura: TamanhosConfiguracoes.botaoConferirNumeracao.largura,
+            altura: TamanhosConfiguracoes.botaoConferirNumeracao.altura,
+            idLayout: 'TamanhosConfiguracoes.botaoConferirNumeracao',
           ),
       ], idLayout: 'Grupo.config.lin.23'),
     ]);
@@ -2557,7 +2809,7 @@ class _CartaoEmissao extends _Cartao {
           maximo: 2,
           ocultarContador: true,
           mascara: soDigitos,
-          aoMudar: (_) => d.atualizar(),
+          aoMudar: (_) => d.atualizar(), idLayout: 'Campo.config.quantidade',
         ),
         ListaSuspensa(
           estado: unidade,
@@ -2599,10 +2851,11 @@ class _CartaoEmissao extends _Cartao {
     Marcar(
       rente: true,
       valor: _ativo,
-      filhoRotulo: const Flexible(
-        child: Text(
+      filhoRotulo: Flexible(
+        child: Tx(
           'Alertar e solicitar confirmação quando um mesmo lote já foi transmitido no intervalo de',
-          style: PadraoControles.rotulo,
+          tema: (_) => PadraoControles.rotulo,
+          idLayout: 'Texto.config.alertarESolicitarConfirmacaoQuando',
         ),
       ),
       desabilitado: _edicao.travado,
@@ -2682,6 +2935,24 @@ class _CartaoSincronizacao extends _Cartao {
     final est = app.autoEstado;
     if (atual['automatica'] != true) {
       _texto = 'Sincronização automática desligada.';
+      return;
+    }
+    if (Nucleo.modoCliente) {
+      // A rodada é do servidor: só ele sabe quando foi a última.
+      final partes = [
+        'Automática ligada, a cada ${intervaloTexto((atual['intervalo'] as num).toInt())}, feita pelo servidor.',
+      ];
+      try {
+        final ultima = ja<num>('cofre.ultima_automatica').toDouble();
+        if (ultima > 0) {
+          final quando = DateTime.fromMillisecondsSinceEpoch((ultima * 1000).toInt());
+          String z(int x) => x.toString().padLeft(2, '0');
+          partes.add(
+            'Última rodada: ${z(quando.day)}/${z(quando.month)} às ${z(quando.hour)}:${z(quando.minute)}.',
+          );
+        }
+      } catch (_) {}
+      _texto = partes.join(' ');
       return;
     }
     final partes = [
@@ -2786,16 +3057,34 @@ class _CartaoSincronizacao extends _Cartao {
         idLayout: 'Grupo.config.lin.25',
       ),
       _nota(
-        'Com o programa aberto, o Cofre busca sozinho as notas novas, sem anel nem '
-        'janela: só avisa quando chega alguma. Sem internet, tenta de novo em 5, 10, '
-        '20 e 40 minutos e nada fica gravado pela metade.',
+        Nucleo.modoCliente
+            ? 'O servidor busca sozinho as notas novas para todos os computadores, mesmo com o '
+                  'Baiacu fechado aqui. Ele começa depois que alguém entra no servidor pela '
+                  'primeira vez desde que o servidor foi ligado. Sem internet, tenta de novo em 5, '
+                  '10, 20 e 40 minutos.'
+            : 'Com o programa aberto, o Cofre busca sozinho as notas novas, sem anel nem '
+                  'janela: só avisa quando chega alguma. Sem internet, tenta de novo em 5, 10, '
+                  '20 e 40 minutos e nada fica gravado pela metade.',
       ),
       _nota(
         'A sincronização automática abrange todos os prestadores com certificado. '
         'O botão Sincronizar consulta apenas o prestador em uso.',
       ),
+      if (Nucleo.modoCliente)
+        _nota(
+          app.sincronizacaoManual
+              ? 'O botão Sincronizar do Cofre continua disponível: o servidor não repete uma '
+                    'consulta ao ADN feita há menos de 1 minuto para o mesmo prestador.'
+              : 'O servidor desativou o botão Sincronizar nos computadores: as notas chegam '
+                    'pela sincronização automática do servidor.',
+        ),
       _nota(_texto),
-      lin(_edicao.botoes(), idLayout: 'Grupo.config.lin.26'),
+      lin(
+        _edicao.botoes(
+          bloqueio: Nucleo.modoCliente ? _configuradoNoServidor : null,
+        ),
+        idLayout: 'Grupo.config.lin.26',
+      ),
     ]);
   }
 }
@@ -2886,7 +3175,8 @@ class _CartaoProtecao extends _Cartao {
       Botao.contorno(
         'Conferir e copiar agora',
         icone: Icons.verified_outlined,
-        desabilitado: _ocupado,
+        desabilitado: _ocupado || Nucleo.modoCliente,
+        dica: Nucleo.modoCliente ? _soNoServidor : null,
         aoClicar: () => app.exigirPermissao('config.protecao', _conferir),
         largura: TamanhosConfiguracoes.botaoConferirECopiarAgora.largura,
         altura: TamanhosConfiguracoes.botaoConferirECopiarAgora.altura,
@@ -2912,11 +3202,11 @@ class _CartaoPdf extends _Cartao {
     final marcado = v ?? false;
     _marcado = marcado;
     try {
-      ja<Object?>('banco.set_meta', {
-        'chave': _metaPdfNativo,
-        'prestador': app.prestador,
-        'valor': marcado ? '1' : '0',
-      });
+      Preferencias.gravarJa(
+        _metaPdfNativo,
+        marcado ? '1' : '0',
+        prestador: app.prestador,
+      );
     } catch (e) {
       _marcado = app.pdfNativo; // não gravou: volta ao que vale
       redesenhar();
@@ -2944,7 +3234,7 @@ class _CartaoPdf extends _Cartao {
     _nota(
       'Marcado: a DANFSe abre no leitor que vem com o programa (tela cheia, sem '
       'instalar nada). Desmarcado: abre no leitor de PDF padrão do Windows. '
-      'Vale na hora, para todos os usuários.',
+      '${Nucleo.modoCliente ? 'Vale na hora, só neste computador.' : 'Vale na hora, para todos os usuários.'}',
     ),
   ]);
 }
@@ -3230,17 +3520,35 @@ class _CartaoPersonalizacao extends _Cartao {
   late final Map<String, String> salvo;
   late final Map<String, String> cor;
 
-  /// Os espinhos do baiacu saem e voltam ao entrar. Como as cores: muda só com o cartão em
-  /// edição e fica valendo ao Salvar (Cancelar volta ao gravado). Vale para o computador.
-  bool _animacaoSalva = _lerAnimacaoLogin();
-  late bool _animacaoLogin = _animacaoSalva;
+  /// Os espinhos do baiacu saem e voltam ao entrar. É escolha de cada usuário (guardada neste
+  /// computador) e vale na hora, sem Editar: não mexe em nada dos outros usuários.
+  late bool _animacaoLogin = _lerAnimacaoLogin();
 
-  static bool _lerAnimacaoLogin() {
+  bool _lerAnimacaoLogin() {
     try {
-      return ja<String>('banco.get_meta', {'chave': metaAnimacaoLogin}) != '0';
+      final propria = Preferencias.lerJa(chaveAnimacaoLogin(app.usuario.id));
+      if (propria.isNotEmpty) return propria != '0';
+      return Preferencias.lerJa(metaAnimacaoLogin) != '0';
     } catch (_) {
       return true;
     }
+  }
+
+  void _gravarAnimacaoLogin(bool ligada) {
+    try {
+      Preferencias.gravarJa(
+        chaveAnimacaoLogin(app.usuario.id),
+        ligada ? '1' : '0',
+      );
+    } catch (e) {
+      app.toast('$e', erro: true);
+      return;
+    }
+    _animacaoLogin = ligada;
+    registrar(
+      'Animação do login ${ligada ? 'ligada' : 'desligada'} para o usuário #${app.usuario.id}',
+    );
+    redesenhar();
   }
 
   late final double sMax, vMin;
@@ -3306,7 +3614,6 @@ class _CartaoPersonalizacao extends _Cartao {
     _cartoesSel.definir(salvo['cartoes']!);
     pintarLeve('fundo');
     _previaCartao = null; // de volta à cor do tema
-    _animacaoLogin = _animacaoSalva;
     aberto = false;
     redesenhar();
     aplicarTema();
@@ -3321,18 +3628,12 @@ class _CartaoPersonalizacao extends _Cartao {
       });
       salvo['fundo'] = gravado['fundo'] as String;
       salvo['cartoes'] = gravado['cartoes'] as String;
-      ja<Object?>('banco.set_meta', {
-        'chave': metaAnimacaoLogin,
-        'valor': _animacaoLogin ? '1' : '0',
-      });
-      _animacaoSalva = _animacaoLogin;
     } catch (e) {
       app.toast('$e', erro: true);
       return;
     }
     registrar(
-      'Personalização salva (fundo=${salvo['fundo']} cartões=${salvo['cartoes']} '
-      'animação do login=${_animacaoSalva ? 'ligada' : 'desligada'})',
+      'Personalização salva (fundo=${salvo['fundo']} cartões=${salvo['cartoes']})',
     );
     app.toast('Personalização salva.');
     erro = '';
@@ -3474,19 +3775,18 @@ class _CartaoPersonalizacao extends _Cartao {
                 ], idLayout: 'Grupo.config.lin.33'),
                 Marcar(
                   valor: _animacaoLogin,
-                  rotulo: 'Animação do baiacu na tela de login',
+                  rotulo: 'Animação do baiacu ao entrar',
+                  dica: 'Vale só para o seu usuário, neste computador, e na hora.',
                   rente: true,
-                  desabilitado: t,
-                  aoMudar: (v) {
-                    _animacaoLogin = v ?? false;
-                    redesenhar();
-                  },
+                  aoMudar: (v) => _gravarAnimacaoLogin(v ?? false),
                   idLayout: 'Checkbox.config.animacaoLogin',
                 ),
                 _nota(
-                  'Cores do fundo e dos cartões, para o sistema inteiro. Clique em Editar '
-                  'para mexer: a tela acompanha na hora, e a mudança (cores e animação) só '
-                  'fica valendo depois de Salvar.',
+                  'A animação do baiacu ao entrar é escolha de cada usuário. Cores do fundo e '
+                  'dos cartões, '
+                  '${Nucleo.modoCliente ? 'só neste computador' : 'para o sistema inteiro'}: '
+                  'clique em Editar para mexer; a tela acompanha na hora, e as cores só ficam '
+                  'valendo depois de Salvar.',
                 ),
                 corpo,
                 if (erro.isNotEmpty)
@@ -3515,8 +3815,10 @@ class _CartaoPersonalizacao extends _Cartao {
 class _CartaoBanco extends _Cartao {
   _CartaoBanco(super.pai) {
     final raiz = ja<String>('nucleo.raiz').replaceAll('/', r'\');
-    _pasta =
-        '${raiz.endsWith(r'\') ? raiz.substring(0, raiz.length - 1) : raiz}\\database';
+    // No modo cliente, os bancos estão no servidor: a pasta deste computador não diz nada.
+    _pasta = Nucleo.modoCliente
+        ? 'Os bancos ficam no servidor.'
+        : '${raiz.endsWith(r'\') ? raiz.substring(0, raiz.length - 1) : raiz}\\database';
   }
 
   late final String _pasta;
@@ -3671,14 +3973,15 @@ class _CartaoBanco extends _Cartao {
     if (arquivo != null && arquivo.isNotEmpty) _conferirBackup(arquivo, '');
   }
 
-  void _conferirBackup(String origem, String senhaMestra) {
+  Future<void> _conferirBackup(String origem, String senhaMestra) async {
     Map<String, dynamic> info;
     try {
-      info = jaMapa('backup.examinar', {
+      info = await chamar<Map<String, dynamic>>('backup.examinar', {
         'origem': origem,
         'senha_mestra': senhaMestra,
       });
     } on ErroNucleo catch (e) {
+      if (!app.viva) return;
       if (e.tipo == 'SenhaMestraNecessaria') {
         _pedirSenhaDoBackup(origem, senhaMestra.isEmpty ? '' : '$e');
       } else {
@@ -3689,7 +3992,7 @@ class _CartaoBanco extends _Cartao {
       app.toast('$e', erro: true);
       return;
     }
-    _confirmarRestauracao(origem, senhaMestra, info);
+    if (app.viva) _confirmarRestauracao(origem, senhaMestra, info);
   }
 
   void _pedirSenhaDoBackup(String origem, String erro) {
@@ -4041,25 +4344,29 @@ class _CartaoBanco extends _Cartao {
           lin(
             [
               Expanded(
-                child: CampoTexto(
-                  controle: campo,
-                  rotulo: 'Senha mestra de recuperação',
-                  somenteLeitura: true,
-                  expandir: true,
-                  alinhamento: TextAlign.center,
-                  estilo: const TextStyle(
-                    fontSize: Letra.senhaMestra,
-                    fontWeight: FontWeight.bold,
-                    fontFamily: 'Consolas',
+                // A senha mestra nunca vai para o log (trilha da tela).
+                child: ForaDaTrilha(
+                  resumo: 'Senha mestra de recuperação: oculta',
+                  child: CampoTexto(
+                    controle: campo,
+                    rotulo: 'Senha mestra de recuperação',
+                    somenteLeitura: true,
+                    expandir: true,
+                    alinhamento: TextAlign.center,
+                    estilo: const TextStyle(
+                      fontSize: Letra.senhaMestra,
+                      fontWeight: FontWeight.bold,
+                      fontFamily: 'Consolas',
+                    ),
+                    largura: TamanhosConfiguracoes
+                        .campoSenhaMestraDeRecuperacao
+                        .largura,
+                    altura: TamanhosConfiguracoes
+                        .campoSenhaMestraDeRecuperacao
+                        .altura,
+                    idLayout:
+                        'TamanhosConfiguracoes.campoSenhaMestraDeRecuperacao',
                   ),
-                  largura: TamanhosConfiguracoes
-                      .campoSenhaMestraDeRecuperacao
-                      .largura,
-                  altura: TamanhosConfiguracoes
-                      .campoSenhaMestraDeRecuperacao
-                      .altura,
-                  idLayout:
-                      'TamanhosConfiguracoes.campoSenhaMestraDeRecuperacao',
                 ),
               ),
               BotaoIcone(
@@ -4154,6 +4461,8 @@ class _CartaoBanco extends _Cartao {
         Botao.contorno(
           'Restaurar backup…',
           icone: Icons.settings_backup_restore,
+          desabilitado: Nucleo.modoCliente,
+          dica: Nucleo.modoCliente ? _soNoServidor : null,
           aoClicar: () => app.exigirPermissao(
             'config.backup.restaurar',
             () => unawaited(_escolherRestauracao()),
@@ -4180,6 +4489,8 @@ class _CartaoSenhaMestra extends _Cartao {
     Botao.contorno(
       'Nova senha mestra…',
       icone: Icons.key,
+      desabilitado: Nucleo.modoCliente,
+      dica: Nucleo.modoCliente ? _soNoServidor : null,
       aoClicar: () => app.exigirPermissao(
         'config.senha_mestra',
         () => pai._banco._novaSenhaMestra(),
@@ -4308,13 +4619,21 @@ class _CartaoAtualizacao extends _Cartao {
         'aberto. Uma consulta sem novidade não gasta o limite do GitHub (60 por hora por '
         'endereço de internet).',
       ),
-      if (_e['modo_antigo'] == true && app.usuario.nivel >= 4)
+      if (_e['instalacao_incompleta'] == true) ...[
         Tx(
-          'Para ativar a nova proteção dos dados, execute o instalador uma vez. Esta '
-          'instalação foi atualizada pelo botão e ainda abre os bancos no modo antigo, sem o '
-          'serviço "Baiacu NFSe - Dados". Baixe o instalador na página do GitHub.',
-          cor: corAviso,
+          'Falta concluir a atualização: esta instalação foi atualizada pelo botão e ainda usa '
+          'o atualizador, o serviço de dados e as permissões das pastas do instalador anterior. '
+          'Rode o instalador desta versão uma vez (o Windows pede a permissão de um '
+          'administrador).',
+          cor: corAviso, idLayout: 'Texto.config.concluirAtualizacao',
         ),
+        Botao.contorno(
+          'Concluir a atualização',
+          icone: Icons.admin_panel_settings,
+          aoClicar: () => concluirAtualizacao(app),
+          idLayout: 'Config.atualizacao.botaoConcluir',
+        ),
+      ],
       if (_e['instalavel'] == false)
         _nota(
           'Esta cópia está em modo de desenvolvimento: ela avisa da versão nova, mas não se '
@@ -4452,10 +4771,21 @@ class _CartaoLogs extends _Cartao {
       this,
       permissao: 'config.logs',
       titulo: 'Logs',
+      // Descartar a edição (sair da aba sem salvar) volta também o que as listas mostram.
       valores: [
-        _Valor(() => _maxMb, (v) => _maxMb = v as int),
-        _Valor(() => _dias, (v) => _dias = v as int),
+        _Valor(() => _maxMb, (v) {
+          _maxMb = v as int;
+          _opcoes();
+        }),
+        _Valor(() => _dias, (v) {
+          _dias = v as int;
+          _opcoes();
+        }),
         _Valor(() => _mascarar, (v) => _mascarar = v as bool),
+        _Valor(() => _nivel, (v) {
+          _nivel = v as String;
+          _opcoes();
+        }),
       ],
       salvar: () {
         try {
@@ -4463,8 +4793,10 @@ class _CartaoLogs extends _Cartao {
             'max_mb': _maxMb,
             'dias': _dias,
             'mascarar': _mascarar,
+            'nivel': _nivel,
           });
           _opcoes();
+          aplicarNivelDoLog('${_s['nivel'] ?? 'normal'}');
           app.toast('Configuração dos logs salva.');
           return true;
         } catch (e) {
@@ -4477,11 +4809,26 @@ class _CartaoLogs extends _Cartao {
 
   final _tamanho = Suspensa();
   final _prazo = Suspensa();
+  final _niveis = Suspensa();
   Map<String, dynamic> _s = const {};
   int _maxMb = 100;
   int _dias = 90;
   bool _mascarar = true;
+  String _nivel = 'normal';
   late final _Edicao _edicao;
+
+  /// O que cada nível grava, dito para quem escolhe.
+  static String _explicacaoNivel(String nivel) => switch (nivel) {
+    'debug' =>
+      'Debug: também o diagnóstico técnico, como o tempo de cada operação e de cada botão '
+          'acionado, sem dados nem textos da tela. Use quando o suporte pedir.',
+    'debug_trilha' =>
+      'Debug + trilha da tela: também o diagnóstico, cada clique e tudo o que apareceu na '
+          'tela. O log cresce bem mais rápido: use por um período e volte ao normal.',
+    _ =>
+      'Normal: erros, avisos e o que o programa fez (emissões, consultas, envios, acessos e '
+          'mudanças de configuração). Recomendado no dia a dia.',
+  };
 
   static String _rotuloMb(int mb) => mb >= 1000 ? '${mb ~/ 1000} GB' : '$mb MB';
   static String _rotuloDias(int d) => switch (d) {
@@ -4501,6 +4848,7 @@ class _CartaoLogs extends _Cartao {
         _maxMb = (_s['max_mb'] as num?)?.toInt() ?? 100;
         _dias = (_s['dias'] as num?)?.toInt() ?? 90;
         _mascarar = _s['mascarar'] != false;
+        _nivel = _s['nivel'] as String? ?? 'normal';
       }
       _opcoes();
       redesenhar();
@@ -4516,12 +4864,19 @@ class _CartaoLogs extends _Cartao {
     _prazo.opcoes = [for (final d in dias) Opcao('$d', _rotuloDias(d))];
     _prazo.por('$_dias');
     _prazo.avisar();
+    final niveis = _s['opcoes_nivel'] as List? ?? const [];
+    _niveis.opcoes = niveis.isEmpty
+        ? const [Opcao('normal', 'Normal')]
+        : [for (final n in niveis) Opcao('${(n as List)[0]}', '${n[1]}')];
+    _niveis.por(_nivel);
+    _niveis.avisar();
   }
 
   @override
   void descartar() {
     _tamanho.dispose();
     _prazo.dispose();
+    _niveis.dispose();
     super.descartar();
   }
 
@@ -4569,7 +4924,20 @@ class _CartaoLogs extends _Cartao {
           redesenhar();
         },
       ),
+      ListaSuspensa(
+        estado: _niveis,
+        rotulo: 'Nível do log',
+        largura: 240,
+        desabilitado: _edicao.travado,
+        buscar: false,
+        idLayout: 'Config.logs.nivel',
+        aoSelecionar: (v) {
+          if (v != null) _nivel = v;
+          redesenhar();
+        },
+      ),
     ], quebra: true, idLayout: 'Grupo.config.lin.logs'),
+    _nota(_explicacaoNivel(_nivel)),
     Marcar(
       rente: true,
       valor: _mascarar,
@@ -4587,7 +4955,7 @@ class _CartaoLogs extends _Cartao {
       'O pacote leva os logs dos últimos $diasLogsSuporte dias e o registro do atualizador.',
     ),
     lin([
-      ..._edicao.botoes(),
+      ..._edicao.botoes(bloqueio: Nucleo.modoCliente ? _soNoServidor : null),
       Botao.contorno(
         'Exportar logs para o suporte',
         icone: Icons.folder_zip_outlined,
@@ -4599,7 +4967,9 @@ class _CartaoLogs extends _Cartao {
       Botao.contorno(
         'Abrir a pasta',
         icone: Icons.folder_open_outlined,
-        desabilitado: '${_s['pasta'] ?? ''}'.isEmpty,
+        // No modo cliente, a pasta é a do servidor, em outro computador.
+        desabilitado: Nucleo.modoCliente || '${_s['pasta'] ?? ''}'.isEmpty,
+        dica: Nucleo.modoCliente ? 'Os logs ficam no servidor.' : null,
         aoClicar: () => abrirCaminho(app, '${_s['pasta']}'),
         largura: TamanhosConfiguracoes.botaoAbrirPastaLogs.largura,
         altura: TamanhosConfiguracoes.botaoAbrirPastaLogs.altura,

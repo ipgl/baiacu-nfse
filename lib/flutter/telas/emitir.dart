@@ -18,6 +18,7 @@ import '../kit/flet.dart';
 import '../kit/formatos.dart';
 import '../kit/menu_suspenso.dart' show aquecerMenuSuspenso;
 import '../tema.dart';
+import 'log_emissao.dart';
 import 'previa_emissao.dart';
 import 'periodo.dart' show abrirCompetencia, dataBr, dataIso;
 import 'cliente_form.dart' show abrirCliente;
@@ -1450,26 +1451,20 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                      Text(
-                        titular.isEmpty ? formatarDocumento(doc) : titular,
-                        style: const TextStyle(
+                      Tx(titular.isEmpty ? formatarDocumento(doc) : titular, tema: (_) => const TextStyle(
                           fontSize: Letra.texto,
                           fontWeight: FontWeight.w700,
-                        ),
-                      ),
+                        ), idLayout: 'Texto.emitir.texto1454'),
                       const SizedBox(height: 2),
-                      Text(
-                        [
+                      Tx([
                           '${doc.length == 11 ? 'CPF' : 'CNPJ'} ${formatarDocumento(doc)}',
                           if (validade.isNotEmpty) validade,
-                        ].join(' · '),
-                        style: TextStyle(
+                        ].join(' · '), tema: (_) => TextStyle(
                           fontSize: Letra.apoio,
                           color: vencido
                               ? Colors.red.shade700
                               : esquema.onSurfaceVariant,
-                        ),
-                      ),
+                        ), idLayout: 'Texto.emitir.texto1462'),
                     ],
                   ),
                 ),
@@ -1959,8 +1954,7 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
                 altura: TamanhosEmitir
                     .rotuloDescontoIncondicionadoDecimalBrlFormVDescIncondAsString
                     .altura,
-                idLayout:
-                    'TamanhosEmitir.rotuloDescontoIncondicionadoDecimalBrlFormVDescIncondAsString',
+                idLayout: 'TamanhosEmitir.rotuloDescontoIncondicionadoDecimalBrlFormVDescIncondAsString',
               ),
             if (Dec.ouZero(form['vDescCond'] as String).positivo)
               Tx(
@@ -1971,8 +1965,7 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
                 altura: TamanhosEmitir
                     .rotuloDescontoCondicionadoDecimalBrlFormVDescCondAsString
                     .altura,
-                idLayout:
-                    'TamanhosEmitir.rotuloDescontoCondicionadoDecimalBrlFormVDescCondAsString',
+                idLayout: 'TamanhosEmitir.rotuloDescontoCondicionadoDecimalBrlFormVDescCondAsString',
               ),
             Tx(
               'Esta ação transmite a DPS à SEFIN e não pode ser desfeita.'
@@ -2004,8 +1997,7 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
             altura: TamanhosEmitir
                 .botaoProducaoConfirmarEEmitirConfirmarEEmitirAmb
                 .altura,
-            idLayout:
-                'TamanhosEmitir.botaoProducaoConfirmarEEmitirConfirmarEEmitirAmb',
+            idLayout: 'TamanhosEmitir.botaoProducaoConfirmarEEmitirConfirmarEEmitirAmb',
           ),
         ],
         // Fechar por Cancelar, Esc ou "X" destrava o botão Emitir do mesmo jeito.
@@ -2051,6 +2043,10 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
     final op = [
       for (var i = 0; i < 8; i++) _aleatorio.nextInt(16).toRadixString(16),
     ].join();
+    final sorteio = math.Random.secure();
+    final protocolo = [
+      for (var i = 0; i < 32; i++) sorteio.nextInt(16).toRadixString(16),
+    ].join();
     final prest = app.prestador;
     final cert = app.cert;
     final ambCod = app.ambiente;
@@ -2090,6 +2086,7 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
             'servico': serv,
             'cert': cert,
             'ambiente': ambCod,
+            'protocolo': protocolo,
             'extra_overrides': _extraSubst(sub) ?? const [],
           }),
         );
@@ -2117,7 +2114,10 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
           } else {
             _mostrarFalhaTransmissao(e, dados, ctx, form);
           }
-        } else if (e.tipo == 'SubstituicaoPendente') {
+        } else if (app.usarAmbienteDoServidor(e, prest)) {
+          app.toastFim(ht, '$e', aviso: true);
+        } else if (e.tipo == 'SubstituicaoPendente' ||
+            e.tipo == 'EmissaoEmFila') {
           app.toastFim(ht, '$e', aviso: true);
           app.refazerAvisoFila?.call();
           app.notasMudaram();
@@ -2133,7 +2133,7 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
             'HTTP ${dados['status_code']}): $e',
             nivel: 'error',
           );
-          _mostrarErro('$e', null);
+          _mostrarErro('$e', dados: dados);
         } else {
           app.toastFim(
             ht,
@@ -2146,7 +2146,7 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
           );
           _mostrarErro(
             '$e',
-            dados['log_path'] as String?,
+            dados: dados,
             numeroEmitida: dados['current_nfse_number']?.toString(),
           );
         }
@@ -2162,7 +2162,7 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
           '[$op] Erro inesperado na emissão (prestador=$prest tomador=$tom): $e\n$pilha',
           nivel: 'error',
         );
-        _mostrarErro('$e', null, detalhes: '$pilha');
+        _mostrarErro('$e', detalhes: '$pilha');
         _reabilitar();
         return;
       }
@@ -2184,7 +2184,11 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
       app.toastFim(
         ht,
         'NFS-e nº $numero ($amb) emitida para $nome.'
-        '${sub == null ? '' : cofrePendente ? ' Substituição da nº ${sub['nNFSe']} autorizada na SEFIN. Atualização do Cofre pendente.' : ' A nº ${sub['nNFSe']} foi substituída.'}',
+        '${sub == null
+            ? ''
+            : cofrePendente
+            ? ' Substituição da nº ${sub['nNFSe']} autorizada na SEFIN. Atualização do Cofre pendente.'
+            : ' A nº ${sub['nNFSe']} foi substituída.'}',
         aviso: cofrePendente,
       );
       app.notasMudaram(); // nova nota: Consulta e Cofre recarregam ao abrir
@@ -2272,7 +2276,7 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
       _mostrarErro(
         'A NFS-e FOI ACEITA pela SEFIN (chave $chave), mas o XML não baixou e a '
         'fila falhou: $e2. Use o Recarregar da Consulta mais tarde.',
-        dados['log_path'] as String?,
+        dados: dados,
         numeroEmitida: '${dados['n_dps']}',
       );
       return;
@@ -2576,8 +2580,7 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
                       altura: TamanhosEmitir
                           .rotuloEMailAutomaticoNaoFoiEnviadoEmailError
                           .altura,
-                      idLayout:
-                          'TamanhosEmitir.rotuloEMailAutomaticoNaoFoiEnviadoEmailError',
+                      idLayout: 'TamanhosEmitir.rotuloEMailAutomaticoNaoFoiEnviadoEmailError',
                     ),
           ],
           justa: true,
@@ -2598,11 +2601,19 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
   }
 
   void _mostrarErro(
-    String mensagem,
-    String? caminhoLog, {
+    String mensagem, {
+    Map<String, dynamic> dados = const {},
     String? detalhes,
     String? numeroEmitida,
   }) {
+    final caminhoLog = dados['log_path'] as String?;
+    final registro = dados['log_emissao'];
+    final temLog = registro is Map || (caminhoLog ?? '').isNotEmpty;
+    final destino = switch (dados['bloqueio']) {
+      'fila' => 2,
+      'lote' || 'reserva' => 5,
+      _ => null,
+    };
     final emitida = (numeroEmitida ?? '').isNotEmpty;
     // Número preenchido = a SEFIN ACEITOU a nota; só o pós-aceite falhou. O título tem de
     // gritar que NÃO é para reemitir.
@@ -2683,11 +2694,28 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
           idLayout: 'Grupo.emitir.col.8',
         ),
         acoes: (_) => [
-          if ((caminhoLog ?? '').isNotEmpty)
+          if (destino != null &&
+              app.temPermissao(App.modulosNavegacao[destino]))
+            Botao.texto(
+              destino == 2 ? 'Abrir Consultar' : 'Abrir Emitir em Lote',
+              icone: destino == 2 ? Icons.search : Icons.library_books_outlined,
+              aoClicar: () {
+                app.fecharDialogo();
+                app.irPara(destino);
+              },
+              idLayout: 'Emitir.botaoAbrirOrigemBloqueio',
+            ),
+          if (temLog)
             Botao.texto(
               'Abrir log',
               icone: Icons.article,
-              aoClicar: () => abrirCaminho(app, caminhoLog!),
+              aoClicar: () => mostrarLogEmissao(
+                app,
+                mensagem: mensagem,
+                registro: registro,
+                caminho: caminhoLog,
+                statusHttp: dados['status_code'],
+              ),
               largura: TamanhosEmitir.botaoAbrirLog.largura,
               altura: TamanhosEmitir.botaoAbrirLog.altura,
               idLayout: 'TamanhosEmitir.botaoAbrirLog',
@@ -2723,7 +2751,7 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
     denso: true,
     desabilitado: travado,
     somenteLeitura: leitura,
-    textoSufixo: pct ? const Text('%') : null,
+    textoSufixo: pct ? const Tx('%', idLayout: 'Texto.emitir.texto2760') : null,
     mascara: pct ? pctVirgula : (maiusculas ? (s) => s.toUpperCase() : null),
     aoMudar: recalcula ? (_) => _recalcular() : null,
     idLayout: tamanho.id,
@@ -3193,8 +3221,7 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
                 altura: TamanhosTributosEmissao
                     .rotuloEnderecoEIdentificacaoDoClienteSaoEditadosNa
                     .altura,
-                idLayout:
-                    'TamanhosTributosEmissao.rotuloEnderecoEIdentificacaoDoClienteSaoEditadosNa',
+                idLayout: 'TamanhosTributosEmissao.rotuloEnderecoEIdentificacaoDoClienteSaoEditadosNa',
               ),
             ],
             espaco: Medida.espacoEntreCampos,
@@ -3327,8 +3354,7 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
             Marcar(
               idLayout: 'Checkbox.emitir.2',
               valor: cbRetAbate,
-              rotulo:
-                  'Retenções (IRRF e CSLL/PIS/COFINS) calculadas sobre o valor já com o desconto incondicionado',
+              rotulo: 'Retenções (IRRF e CSLL/PIS/COFINS) calculadas sobre o valor já com o desconto incondicionado',
               dica:
                   'Marcado: a retenção sai do que vai ser pago (Lei 10.833/2003, art. 31), sem o desconto. '
                   'Desmarque se o seu cliente retém sobre o valor cheio do serviço. '
@@ -3458,9 +3484,8 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
           // continua o de sempre).
           Theme(
             data: Theme.of(context).copyWith(
-              checkboxTheme: Theme.of(context).checkboxTheme.copyWith(
-                visualDensity: const VisualDensity(vertical: -4),
-              ),
+              checkboxTheme: Theme.of(context).checkboxTheme
+                  .copyWith(visualDensity: const VisualDensity(vertical: -4)),
             ),
             child: Ct(
               padding: const EdgeInsets.symmetric(vertical: 4),
@@ -3516,8 +3541,7 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
                   altura: TamanhosEmitir
                       .botaoTribTravadoEditarTributosSalvarTributos
                       .altura,
-                  idLayout:
-                      'TamanhosEmitir.botaoTribTravadoEditarTributosSalvarTributos',
+                  idLayout: 'TamanhosEmitir.botaoTribTravadoEditarTributosSalvarTributos',
                 ),
             ],
             espaco: 12,

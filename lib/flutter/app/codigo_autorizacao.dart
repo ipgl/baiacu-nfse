@@ -9,14 +9,9 @@ import '../kit/campo.dart';
 import '../kit/flet.dart';
 import 'app.dart';
 
-const tamanhoCodigo = 2;
+import 'codigo_autorizacao_formato.dart';
 
-/// Só letras sem acento e algarismos, em maiúsculas.
-String mascaraCodigo(String s) =>
-    s.toUpperCase().replaceAll(RegExp('[^A-Z0-9]'), '');
-
-const explicacaoCodigo =
-    'Para autorizar uma ação, digite o código seguido da senha, sem espaço. Exemplo: código AD e senha Baiacu@26 viram ADBaiacu@26.';
+export 'codigo_autorizacao_formato.dart';
 
 /// Confere o código enquanto ele é digitado e oferece até 3 parecidos quando já está em uso.
 class ConferenciaCodigo {
@@ -116,20 +111,24 @@ class ConferenciaCodigo {
     bool desabilitado = false,
     FocusNode? foco,
     ValueChanged<String>? aoEnviar,
-  }) => CampoTexto(
-    controle: controle,
-    rotulo: 'Código de autorização',
-    largura: largura,
-    maximo: tamanhoCodigo,
-    ocultarContador: true,
-    mascara: mascaraCodigo,
-    focoInicial: focoInicial,
-    desabilitado: desabilitado,
-    foco: foco,
-    aoMudar: mudou,
-    aoEnviar: aoEnviar,
-    dicaMouse: '2 letras ou números, escolhidos por você.',
-    idLayout: idLayout,
+  }) => ForaDaTrilha(
+    // O código é metade da autorização (código + senha): fica fora do log, como no resto.
+    resumo: 'Código de autorização: oculto',
+    child: CampoTexto(
+      controle: controle,
+      rotulo: 'Código de autorização',
+      largura: largura,
+      maximo: tamanhoCodigo,
+      ocultarContador: true,
+      mascara: mascaraCodigo,
+      focoInicial: focoInicial,
+      desabilitado: desabilitado,
+      foco: foco,
+      aoMudar: mudou,
+      aoEnviar: aoEnviar,
+      dicaMouse: '2 letras ou números, escolhidos por você.',
+      idLayout: idLayout,
+    ),
   );
 
   /// A linha embaixo do campo: disponível, em uso (com as sugestões clicáveis) ou erro.
@@ -168,13 +167,17 @@ class ConferenciaCodigo {
                 : 'Em uso. Disponíveis:',
             cor: Colors.red.shade600,
           ),
+          // As sugestões são códigos: o escolhido não pode aparecer no log.
           for (final s in sugestoes)
-            Botao.texto(
-              s,
-              compacto: true,
-              dica: 'Usar o código $s',
-              aoClicar: () => usar(s),
-              idLayout: '$idLayout.sugestao.$s',
+            ForaDaTrilha(
+              resumo: 'código sugerido',
+              child: Botao.texto(
+                s,
+                compacto: true,
+                dica: 'Usar o código $s',
+                aoClicar: () => usar(s),
+                idLayout: '$idLayout.sugestao.$s',
+              ),
             ),
         ],
         espaco: 4,

@@ -431,7 +431,7 @@ pub fn set_foto(usuario_id: i64, dados: Option<&[u8]>) -> Res<()> {
     Ok(())
 }
 
-fn hash(senha: &str, sal: &[u8]) -> Vec<u8> {
+pub(crate) fn hash(senha: &str, sal: &[u8]) -> Vec<u8> {
     let mut saida = vec![0u8; 32];
     // Mesmo PBKDF2-HMAC-SHA256, salt, 200 mil iterações e saída; aproveita
     // a implementação nativa já vinculada. O caminho anterior continua disponível.
@@ -841,7 +841,7 @@ pub fn por_id(usuario_id: i64) -> Res<Usuario> {
     por_id_em(&con, usuario_id)
 }
 
-fn por_id_em(con: &Connection, usuario_id: i64) -> Res<Usuario> {
+pub(crate) fn por_id_em(con: &Connection, usuario_id: i64) -> Res<Usuario> {
     con.query_row(
         &format!("SELECT {COLUNAS} FROM usuarios WHERE id = ?1"),
         [usuario_id],

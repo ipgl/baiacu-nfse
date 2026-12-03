@@ -20,16 +20,10 @@ void abrirAjuda(App app) {
     app.toast('Não foi possível abrir a ajuda: $e', erro: true);
     return;
   }
-  var copiado = false;
-  late final Dialogo d;
-  d = Dialogo(
+  final d = Dialogo(
     largura: 620,
-    titulo: (context) => const Text('Ajuda'),
-    conteudo: (context) => _conteudo(context, app, info, copiado, () {
-      if (!d.aberto) return;
-      copiado = true;
-      d.atualizar();
-    }),
+    titulo: (context) => const Tx('Ajuda', idLayout: 'Texto.ajuda.ajuda'),
+    conteudo: (context) => _conteudo(context, app, info),
     acoes: (context) => [
       Botao(
         'Fechar',
@@ -46,8 +40,6 @@ Widget _conteudo(
   BuildContext context,
   App app,
   Map<String, dynamic> info,
-  bool copiado,
-  VoidCallback aoCopiar,
 ) {
   final esquema = Theme.of(context).colorScheme;
   final manual = '${info['manual'] ?? ''}';
@@ -84,22 +76,16 @@ Widget _conteudo(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                titulo,
-                style: const TextStyle(
+              Tx(titulo, tema: (_) => const TextStyle(
                   fontSize: Letra.subtitulo,
                   fontWeight: FontWeight.w700,
-                ),
-              ),
+                ), idLayout: 'Texto.ajuda.texto87'),
               const SizedBox(height: 4),
-              Text(
-                texto,
-                style: TextStyle(
+              Tx(texto, tema: (_) => TextStyle(
                   fontSize: Letra.texto,
                   color: esquema.onSurfaceVariant,
                   height: 1.4,
-                ),
-              ),
+                ), idLayout: 'Texto.ajuda.texto95'),
               const SizedBox(height: 12),
               ...filhos,
             ],
@@ -143,11 +129,8 @@ Widget _conteudo(
               ),
             ),
           ] else
-            Text(
-              'O manual não foi encontrado em $manual. Ele também está na página do '
-              'projeto no GitHub.',
-              style: TextStyle(fontSize: Letra.apoio, color: corAviso),
-            ),
+            Tx('O manual não foi encontrado em $manual. Ele também está na página do '
+              'projeto no GitHub.', tema: (_) => TextStyle(fontSize: Letra.apoio, color: corAviso), idLayout: 'Texto.ajuda.texto146'),
         ],
       ),
       const SizedBox(height: 14),
@@ -172,23 +155,7 @@ Widget _conteudo(
                   ),
                 ),
               ),
-              BotaoIcone(
-                copiado ? Icons.check : Icons.content_copy,
-                tamanho: 16,
-                dica: copiado ? 'E-mail copiado' : 'Copiar e-mail',
-                aoClicar: () => app.exigirPermissao(
-                  'ajuda.contato',
-                  () => copiar(
-                    app,
-                    email,
-                    aviso: 'E-mail copiado.',
-                    aoCopiar: aoCopiar,
-                  ),
-                ),
-                largura: TamanhosAjuda.botaoCopiarEmail.largura,
-                altura: TamanhosAjuda.botaoCopiarEmail.altura,
-                idLayout: TamanhosAjuda.botaoCopiarEmail.id,
-              ),
+              _CopiarEmail(app: app, email: email),
             ],
             justa: true,
             espaco: 4,
@@ -219,5 +186,51 @@ Widget _conteudo(
         ],
       ),
     ],
+  );
+}
+
+/// O botão de copiar o e-mail do suporte: vira um visto depois de copiar e volta ao ícone de
+/// copiar sozinho ([tempoCopiado]). O relógio é do próprio botão e sai junto com a janela.
+class _CopiarEmail extends StatefulWidget {
+  const _CopiarEmail({required this.app, required this.email});
+
+  final App app;
+  final String email;
+
+  @override
+  State<_CopiarEmail> createState() => _CopiarEmailState();
+}
+
+class _CopiarEmailState extends State<_CopiarEmail> {
+  final _copiado = MarcaCopiado();
+
+  @override
+  void dispose() {
+    _copiado.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder<bool>(
+    valueListenable: _copiado,
+    builder: (_, copiado, _) => BotaoIcone(
+      copiado ? Icons.check : Icons.content_copy,
+      tamanho: 16,
+      dica: copiado ? 'E-mail copiado' : 'Copiar e-mail',
+      aoClicar: () => widget.app.exigirPermissao(
+        'ajuda.contato',
+        () => copiar(
+          widget.app,
+          widget.email,
+          aviso: 'E-mail copiado.',
+          aoCopiar: () {
+            if (mounted) _copiado.marcar();
+          },
+        ),
+      ),
+      largura: TamanhosAjuda.botaoCopiarEmail.largura,
+      altura: TamanhosAjuda.botaoCopiarEmail.altura,
+      idLayout: TamanhosAjuda.botaoCopiarEmail.id,
+    ),
   );
 }

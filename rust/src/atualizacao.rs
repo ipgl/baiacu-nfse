@@ -1,19 +1,32 @@
-//! Atualização autenticada por manifesto Ed25519 e SHA-256.
-//! Instalação compartilhada: preparação e instalação protegidas pelo serviço sob demanda.
-//! ZIP portátil: TEMP por usuário e helper sem elevação. Nenhuma URL/comando do cliente é executado pelo serviço.
+//! Atualização autenticada por assinatura Ed25519 e SHA-256.
+//!
+//! Cada versão publicada traz um catálogo assinado (`Baiacu-NFS-e-<versão>-release.json`) que
+//! diz o arquivo de cada função (atualização, portátil, instaladores), com a impressão digital,
+//! e a versão mínima do instalador. O programa só procura pelo nome do catálogo; os outros nomes
+//! vêm de dentro dele. Dois caminhos:
+//! - simples: o pacote do botão, preparado e instalado pelo serviço atualizador na instalação
+//!   compartilhada (sem pedir permissão) ou pelo atualizador sem privilégios na portátil;
+//! - completo (`pelo_instalador`): o instalador da versão, com permissão de administrador,
+//!   quando o catálogo pede um instalador mais novo que o último rodado nesta instalação, ou
+//!   para concluir uma atualização feita pelo botão (`instalacao_incompleta`).
 //!
 //! REGRA DE COMPATIBILIDADE (vale para toda versão nova): o pacote do botão NÃO troca a pasta
 //! `service/`. Quem atualiza pelo botão continua com o atualizador da versão em que rodou o
 //! instalador pela última vez — no pior caso, o da 1.0.0.2 — até rodar um instalador. Então:
 //! 1. `Baiacu NFS-e.exe --baiacu-validar-inicializacao` tem de sair com o código 42 (main.dart);
-//! 2. os argumentos e o formato do pacote não mudam (raiz "Baiacu NFS-e/", release-version.txt,
-//!    data/app.so, data/dll/nucleo.dll, .sha256 e .sig.json com o manifesto v1);
+//! 2. os argumentos e o formato do pacote não mudam (`Baiacu-NFS-e-<versão>-windows.zip`, o
+//!    primeiro .zip da release em ordem alfabética, com raiz "Baiacu NFS-e/",
+//!    release-version.txt, data/app.so, data/dll/nucleo.dll, .sha256 e .sig.json com o
+//!    manifesto v1): versões antigas pegam o primeiro .zip e o atualizador procura esse nome;
 //! 3. nada pode depender só do que o instalador cria (serviço de dados, ACLs, marcadores
-//!    novos): sem o serviço, o programa abre no modo antigo (ver `modo_antigo`).
+//!    novos): sem o serviço, o programa abre no modo antigo e pede para concluir a atualização.
 //! Testar sempre com NFSe/temp/testes/rodar_ensaio_atualizador.py antes de publicar.
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+
+use baiacu_atualizador::Catalog;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -25,15 +38,18 @@ use crate::erro::{Erro, Res};
 use crate::rede::{Sessao, Tempo};
 
 /// Versão deste programa. `compilar_exe.py` confere que é a mesma do `pubspec.yaml`.
-pub const VERSAO: &str = "1.0.0.7";
+pub const VERSAO: &str = "1.0.0.8";
+/// Versão mínima do instalador para esta versão funcionar por inteiro. Uma instalação cujo último
+/// instalador é anterior (ou que veio pelo botão de uma versão sem o registro, como a 1.0.0.7)
+/// pede, uma vez, para concluir a atualização pelo instalador. `compilar_exe.py` grava este
+/// valor no catálogo da release: quem instalou antes dele recebe a versão pelo instalador.
+pub const INSTALADOR_MINIMO: &str = "1.0.0.8";
 /// Repositório onde saem as versões novas (dono/nome).
 pub const REPOSITORIO: &str = "williamlala/baiacu-nfse";
 /// Nome do executável do programa empacotado.
 pub const NOME_EXE: &str = "Baiacu NFS-e.exe";
 /// Pasta (sob a raiz) onde a versão nova é baixada e preparada.
 const PASTA: &str = "atualizacao";
-/// Pastas do programa instalado que a atualização nunca toca.
-
 const CHAVE_META: &str = "atualizacao";
 const IDENTIFICACAO: &str = "Baiacu-NFS-e (atualizacao)";
 /// Intervalos da procura automática que o usuário pode escolher (horas). 0 = só ao abrir o
@@ -132,23 +148,20 @@ pub fn modo_antigo() -> bool {
 }
 
 fn ler() -> Estado {
-    serde_json::from_str(&crate::banco::get_meta(CHAVE_META).unwrap_or_default())
+    serde_json::from_str(&crate::preferencias_locais::meta(CHAVE_META).unwrap_or_default())
         .unwrap_or_default()
 }
 
 fn alterar_estado(alterar: impl FnOnce(&mut Estado)) -> Res<Estado> {
-    use rusqlite::{TransactionBehavior, params};
-    let mut con = crate::banco::conn()?;
-    let tx = con.transaction_with_behavior(TransactionBehavior::Immediate)?;
-    let mut e = serde_json::from_str(&crate::banco::get_meta_em(&tx, CHAVE_META)?)
-        .unwrap_or_default();
-    alterar(&mut e);
-    tx.execute(
-        "INSERT OR REPLACE INTO meta (chave, valor) VALUES (?1, ?2)",
-        params![CHAVE_META, serde_json::to_string(&e)?],
-    )?;
-    tx.commit()?;
-    Ok(e)
+    // A procura de atualizações é desta instalação: o estado fica nas preferências dela.
+    let mut estado = Estado::default();
+    crate::preferencias_locais::alterar(CHAVE_META, |texto| {
+        estado = serde_json::from_str(texto).unwrap_or_default();
+        alterar(&mut estado);
+        *texto = serde_json::to_string(&estado)?;
+        Ok(())
+    })?;
+    Ok(estado)
 }
 
 // A configuração continua disponível durante a consulta. Só as consultas concorrem por esta trava.
@@ -178,7 +191,7 @@ pub fn estado() -> Res<Value> {
         "intervalo_horas": e.intervalo(),
         "opcoes_intervalo": OPCOES_INTERVALO,
         "instalavel": instalado().is_some(),
-        "modo_antigo": modo_antigo(),
+        "instalacao_incompleta": instalacao_incompleta(),
         "pagina_projeto": format!("https://github.com/{REPOSITORIO}"),
     }))
 }
@@ -220,7 +233,7 @@ pub fn hora_de_procurar(e: &Estado, agora: chrono::DateTime<chrono::Utc>, ao_ent
 }
 
 // --------------------------------------------------------------------------------------------- //
-// Verificar
+// Releases publicadas e o catálogo de cada uma
 // --------------------------------------------------------------------------------------------- //
 fn sessao(segundos: f64) -> Res<Sessao> {
     Sessao::nova(
@@ -234,81 +247,12 @@ fn sessao(segundos: f64) -> Res<Sessao> {
     )
 }
 
-/// Os dados da última release publicada.
-#[derive(Debug, Clone, PartialEq)]
-pub struct Release {
-    pub versao: String,
-    pub pagina: String,
-    pub zip_nome: String,
-    pub zip_url: String,
-    pub zip_tamanho: u64,
-    pub sha_url: String,
-    pub assinatura_url: String,
-}
-
-/// Lê a resposta da API (`/releases/latest`).
-pub fn release_de(v: &Value) -> Res<Release> {
-    let versao = v["tag_name"].as_str().unwrap_or("").trim().to_string();
-    if versao.is_empty() {
-        return Err(erro("O GitHub não informou a versão da última publicação."));
-    }
-    let anexos = v["assets"].as_array().cloned().unwrap_or_default();
-    let nome_de = |a: &Value| a["name"].as_str().unwrap_or("").to_string();
-    let zip = anexos
-        .iter()
-        .find(|a| nome_de(a).to_ascii_lowercase().ends_with(".zip"))
-        .ok_or_else(|| {
-            erro(format!(
-                "A versão {versao} foi publicada sem o arquivo .zip."
-            ))
-        })?;
-    let zip_nome = nome_de(zip);
-    let sha = anexos
-        .iter()
-        .find(|a| nome_de(a).eq_ignore_ascii_case(&format!("{zip_nome}.sha256")))
-        .ok_or_else(|| {
-            erro(format!(
-                "A versão {versao} foi publicada sem a impressão digital ({zip_nome}.sha256). \
-                 Por segurança, ela não é instalada automaticamente."
-            ))
-        })?;
-    let assinatura = anexos
-        .iter()
-        .find(|a| nome_de(a) == format!("{zip_nome}.sig.json"))
-        .ok_or_else(|| erro("A release não tem assinatura Ed25519. Atualização recusada."))?;
-    Ok(Release {
-        versao: versao.trim_start_matches(['v', 'V']).to_string(),
-        pagina: v["html_url"].as_str().unwrap_or("").to_string(),
-        zip_url: zip["browser_download_url"]
-            .as_str()
-            .unwrap_or("")
-            .to_string(),
-        zip_tamanho: zip["size"].as_u64().unwrap_or(0),
-        assinatura_url: assinatura["browser_download_url"]
-            .as_str()
-            .unwrap_or("")
-            .to_string(),
-        zip_nome,
-        sha_url: sha["browser_download_url"]
-            .as_str()
-            .unwrap_or("")
-            .to_string(),
-    })
-}
-
 /// Aviso (não é erro) quando o projeto ainda não publicou nenhuma versão.
 pub const SEM_PUBLICACAO: &str = "Ainda não há nenhuma versão publicada para download.";
 
-fn ultima_release() -> Res<Release> {
-    let _consulta = CONSULTA.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let antes = ler();
-    let mut e = antes.clone();
-    let r = ultima_publicada(&mut e);
-    if antes.etag != e.etag || antes.cache != e.cache {
-        let _ = guardar_consulta(&antes, &e, None);
-    }
-    r?.ok_or_else(|| erro(SEM_PUBLICACAO))
-}
+const LISTA_RELEASES: &str = "releases?per_page=20";
+/// Quantos catálogos uma procura baixa, no máximo, até achar a versão do que procura.
+const MAX_CATALOGOS: usize = 5;
 
 /// Mensagem do limite do GitHub, com a hora em que ele libera de novo (x-ratelimit-reset).
 fn limite_github(r: &crate::rede::Resposta) -> Erro {
@@ -325,57 +269,347 @@ fn limite_github(r: &crate::rede::Resposta) -> Erro {
     })
 }
 
-/// A última release, ou `None` se ainda não há nenhuma publicada. A consulta é condicional:
-/// com o `ETag` guardado, o GitHub responde 304 quando nada mudou (sem gastar o limite) e a
-/// resposta guardada é reaproveitada. `e` volta com o novo `ETag`/cache; quem chama grava.
-pub fn ultima_publicada(e: &mut Estado) -> Res<Option<Release>> {
-    let url = format!("https://api.github.com/repos/{REPOSITORIO}/releases/latest");
+/// GET na API do GitHub do repositório. Devolve as respostas 200, 304 e 404; as outras viram erro.
+fn api(caminho: &str, etag: &str) -> Res<crate::rede::Resposta> {
+    let url = format!("https://api.github.com/repos/{REPOSITORIO}/{caminho}");
     let mut cabecalhos = vec![
         ("Accept", "application/vnd.github+json"),
         ("X-GitHub-Api-Version", "2022-11-28"),
     ];
-    let etag = e.etag.clone();
-    if !etag.is_empty() && !e.cache.is_empty() {
-        cabecalhos.push(("If-None-Match", etag.as_str()));
+    if !etag.is_empty() {
+        cabecalhos.push(("If-None-Match", etag));
     }
     let r = sessao(20.0)?.get(&url, &cabecalhos)?;
-    let corpo: Value = match r.status {
+    match r.status {
+        200 | 304 | 404 => Ok(r),
+        403 | 429 => Err(limite_github(&r)),
+        s => Err(erro(format!("O GitHub respondeu {s} ao procurar a versão nova."))),
+    }
+}
+
+/// A lista das últimas releases, ou `None` se o projeto ainda não publicou nenhuma. Com `cache`,
+/// a consulta é condicional: com o `ETag` guardado, o GitHub responde 304 quando nada mudou (sem
+/// gastar o limite) e a resposta guardada é reaproveitada. O estado volta com o novo
+/// `ETag`/cache; quem chama grava.
+pub fn lista_releases(mut cache: Option<&mut Estado>) -> Res<Option<Value>> {
+    let etag = cache
+        .as_deref()
+        .filter(|e| !e.cache.is_empty())
+        .map(|e| e.etag.clone())
+        .unwrap_or_default();
+    let r = api(LISTA_RELEASES, &etag)?;
+    match r.status {
         200 => {
             let v = r
                 .json()
+                .filter(Value::is_array)
                 .ok_or_else(|| erro("Resposta do GitHub ilegível."))?;
-            e.etag = r.cabecalho("etag").unwrap_or("").trim().to_string();
-            e.cache = if e.etag.is_empty() { String::new() } else { v.to_string() };
-            v
+            if let Some(e) = cache.as_deref_mut() {
+                e.etag = r.cabecalho("etag").unwrap_or("").trim().to_string();
+                e.cache = if e.etag.is_empty() { String::new() } else { v.to_string() };
+            }
+            Ok(Some(v))
         }
-        304 => match serde_json::from_str(&e.cache) {
-            Ok(v) => v,
-            Err(_) => {
-                // Cache estragado: a próxima consulta vai sem condição.
+        304 => match cache.as_deref_mut() {
+            Some(e) => match serde_json::from_str::<Value>(&e.cache) {
+                Ok(v) if v.is_array() => Ok(Some(v)),
+                _ => {
+                    // Cache estragado: a próxima consulta vai sem condição.
+                    e.etag.clear();
+                    e.cache.clear();
+                    Err(erro("Resposta guardada do GitHub ilegível. Procure de novo."))
+                }
+            },
+            None => Err(erro("Resposta do GitHub ilegível.")),
+        },
+        _ => {
+            if let Some(e) = cache.as_deref_mut() {
                 e.etag.clear();
                 e.cache.clear();
-                return Err(erro("Resposta guardada do GitHub ilegível. Procure de novo."));
             }
-        },
-        404 => {
-            e.etag.clear();
-            e.cache.clear();
-            return Ok(None);
+            Ok(None)
         }
-        403 | 429 => return Err(limite_github(&r)),
-        s => {
-            return Err(erro(format!(
-                "O GitHub respondeu {s} ao procurar a versão nova."
-            )));
-        }
-    };
-    release_de(&corpo).map(Some)
+    }
 }
 
+/// "v1.0.0.8" -> "1.0.0.8".
+fn versao_da_tag(r: &Value) -> String {
+    r["tag_name"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches(['v', 'V'])
+        .to_string()
+}
+
+fn anexo<'a>(r: &'a Value, nome: &str) -> Option<&'a Value> {
+    r["assets"]
+        .as_array()?
+        .iter()
+        .find(|a| a["name"].as_str() == Some(nome))
+}
+
+/// As releases com catálogo (sem rascunhos e pré-lançamentos), da mais nova para a mais antiga.
+/// O nome do catálogo é o único nome fixo de uma release; os outros vêm de dentro dele.
+pub fn candidatas(lista: &Value) -> Vec<&Value> {
+    let mut v: Vec<&Value> = lista
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|r| !r["draft"].as_bool().unwrap_or(false))
+        .filter(|r| !r["prerelease"].as_bool().unwrap_or(false))
+        .filter(|r| anexo(r, &baiacu_atualizador::catalog_name(&versao_da_tag(r))).is_some())
+        .collect();
+    v.sort_by(|a, b| {
+        let (a, b) = (versao_da_tag(a), versao_da_tag(b));
+        if mais_nova(&a, &b) {
+            std::cmp::Ordering::Less
+        } else if mais_nova(&b, &a) {
+            std::cmp::Ordering::Greater
+        } else {
+            std::cmp::Ordering::Equal
+        }
+    });
+    v
+}
+
+/// Um arquivo de uma versão publicada: o anexo da release, com a impressão digital do catálogo.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Arquivo {
+    pub nome: String,
+    pub url: String,
+    pub sha256: String,
+    pub tamanho: u64,
+}
+
+/// Uma versão publicada, com o catálogo já conferido.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Release {
+    pub versao: String,
+    pub pagina: String,
+    pub catalogo: Catalog,
+    /// Anexos da release: nome -> (endereço, tamanho).
+    anexos: BTreeMap<String, (String, u64)>,
+}
+
+/// A release da API com o catálogo conferido dela.
+pub fn release_de(v: &Value, catalogo: Catalog) -> Release {
+    let anexos = v["assets"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|a| {
+            Some((
+                a["name"].as_str()?.to_string(),
+                (
+                    a["browser_download_url"].as_str()?.to_string(),
+                    a["size"].as_u64().unwrap_or(0),
+                ),
+            ))
+        })
+        .collect();
+    Release {
+        versao: catalogo.version.clone(),
+        pagina: v["html_url"].as_str().unwrap_or("").to_string(),
+        catalogo,
+        anexos,
+    }
+}
+
+impl Release {
+    /// O arquivo de uma função do catálogo (`FILE_UPDATE`, `FILE_INSTALLER`...).
+    pub fn arquivo(&self, funcao: &str) -> Res<Arquivo> {
+        let f = self.catalogo.file(funcao).ok_or_else(|| {
+            erro(format!(
+                "A versão {} foi publicada sem {}.",
+                self.versao,
+                descrever(funcao)
+            ))
+        })?;
+        let (url, tamanho) = self.anexo(&f.name)?;
+        Ok(Arquivo {
+            nome: f.name.clone(),
+            url,
+            sha256: f.sha256.to_ascii_lowercase(),
+            tamanho: if f.size > 0 { f.size } else { tamanho },
+        })
+    }
+
+    /// Endereço e tamanho de um anexo pelo nome.
+    pub fn anexo(&self, nome: &str) -> Res<(String, u64)> {
+        self.anexos.get(nome).cloned().ok_or_else(|| {
+            erro(format!(
+                "A versão {} foi publicada sem o arquivo {nome}.",
+                self.versao
+            ))
+        })
+    }
+}
+
+fn descrever(funcao: &str) -> &'static str {
+    match funcao {
+        baiacu_atualizador::FILE_UPDATE => "o pacote de atualização",
+        baiacu_atualizador::FILE_INSTALLER => "o instalador",
+        baiacu_atualizador::FILE_SERVER => "o instalador do servidor",
+        baiacu_atualizador::FILE_PORTABLE => "a versão portátil",
+        "docker-amd64" | "docker-arm64" => "o pacote Docker",
+        _ => "um arquivo necessário",
+    }
+}
+
+/// Baixa e confere a assinatura do catálogo de uma release da API.
+fn catalogo_da(r: &Value) -> Res<Catalog> {
+    let versao = versao_da_tag(r);
+    let nome = baiacu_atualizador::catalog_name(&versao);
+    let url = anexo(r, &nome)
+        .and_then(|a| a["browser_download_url"].as_str())
+        .ok_or_else(|| erro(format!("A versão {versao} foi publicada sem o catálogo ({nome}).")))?;
+    let resposta = sessao(30.0)?.get(url, &[])?;
+    if resposta.status != 200 {
+        return Err(erro(format!(
+            "Não foi possível baixar o catálogo da versão {versao}."
+        )));
+    }
+    baiacu_atualizador::verify_catalog(&resposta.corpo, baiacu_atualizador::PUBLIC_KEY, &versao)
+        .map_err(|e| erro(format!("O catálogo da versão {versao} foi recusado: {e}")))
+}
+
+/// A versão mais nova que `atual` com um arquivo de `funcao` (a atualização do Baiacu ou o
+/// instalador do servidor). Só baixa os catálogos das versões mais novas que `atual`, da mais
+/// nova para trás: uma versão só do servidor não esconde a última do Baiacu, e vice-versa.
+fn mais_nova_com(lista: &Value, funcao: &str, atual: &str) -> Res<Option<Release>> {
+    for r in candidatas(lista)
+        .into_iter()
+        .filter(|r| mais_nova(&versao_da_tag(r), atual))
+        .take(MAX_CATALOGOS)
+    {
+        let release = release_de(r, catalogo_da(r)?);
+        if release.catalogo.file(funcao).is_some() {
+            return Ok(Some(release));
+        }
+    }
+    Ok(None)
+}
+
+/// A versão do Baiacu mais nova que esta, para baixar. Consulta condicional, com o estado.
+fn ultima_release() -> Res<Release> {
+    let _consulta = CONSULTA.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let antes = ler();
+    let mut e = antes.clone();
+    let lista = lista_releases(Some(&mut e));
+    if antes.etag != e.etag || antes.cache != e.cache {
+        let _ = guardar_consulta(&antes, &e, None);
+    }
+    let lista = lista?.ok_or_else(|| erro(SEM_PUBLICACAO))?;
+    mais_nova_com(&lista, baiacu_atualizador::FILE_UPDATE, VERSAO)?
+        .ok_or_else(|| erro(format!("Você já está na versão mais recente ({VERSAO}).")))
+}
+
+/// A release desta versão (para concluir a atualização feita pelo botão).
+fn release_desta_versao() -> Res<Release> {
+    let r = api(&format!("releases/tags/v{VERSAO}"), "")?;
+    if r.status != 200 {
+        return Err(erro(format!(
+            "A versão {VERSAO} não está publicada para download."
+        )));
+    }
+    let v = r.json().ok_or_else(|| erro("Resposta do GitHub ilegível."))?;
+    Ok(release_de(&v, catalogo_da(&v)?))
+}
+
+// --------------------------------------------------------------------------------------------- //
+// O instalador desta instalação
+// --------------------------------------------------------------------------------------------- //
+/// Uma instalação cujo último instalador é `instalador` (`None`: nenhum registrado, como numa
+/// instalação de antes da 1.0.0.8) precisa do instalador para chegar a uma versão que pede
+/// `minimo`?
+pub fn falta_instalador(minimo: &str, instalador: Option<&str>) -> bool {
+    instalador.is_none_or(|i| mais_nova(minimo, i))
+}
+
+/// A versão do último instalador que rodou nesta instalação (HKLM, só administradores gravam).
+fn instalador_registrado() -> Option<String> {
+    #[cfg(windows)]
+    {
+        baiacu_atualizador::pasta::versao_do_instalador(baiacu_atualizador::pasta::Produto::Baiacu)
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Esta instalação só recebe a versão do catálogo pelo instalador?
+pub fn exige_instalador(c: &Catalog) -> bool {
+    caminhos::instalado_compartilhado()
+        && falta_instalador(&c.installer_min, instalador_registrado().as_deref())
+}
+
+/// A instalação compartilhada precisa rodar o instalador desta versão uma vez: foi atualizada
+/// pelo botão a partir de uma versão anterior (o atualizador, as permissões das pastas e o
+/// serviço de dados são os do instalador antigo) ou está sem o serviço de dados.
+pub fn instalacao_incompleta() -> bool {
+    caminhos::instalado_compartilhado()
+        && (modo_antigo()
+            || falta_instalador(INSTALADOR_MINIMO, instalador_registrado().as_deref()))
+}
+
+// --------------------------------------------------------------------------------------------- //
+// Baiacu NFS-e Server
+// --------------------------------------------------------------------------------------------- //
+/// O instalador do servidor publicado numa release.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ReleaseServidor {
+    pub versao: String,
+    pub pagina: String,
+    pub setup: Arquivo,
+}
+
+/// A versão do servidor mais nova que `atual` publicada no GitHub, ou `None`.
+pub fn ultima_do_servidor(atual: &str) -> Res<Option<ReleaseServidor>> {
+    ultima_com(baiacu_atualizador::FILE_SERVER, atual)
+}
+
+/// A versão mais nova que `atual` com o arquivo `funcao` do catálogo (o instalador do servidor
+/// no Windows; `docker-amd64` ou `docker-arm64` no Docker), ou `None`. Em `setup` vai esse arquivo.
+pub fn ultima_com(funcao: &str, atual: &str) -> Res<Option<ReleaseServidor>> {
+    let Some(lista) = lista_releases(None)? else {
+        return Ok(None);
+    };
+    mais_nova_com(&lista, funcao, atual)?
+        .map(|r| {
+            Ok(ReleaseServidor {
+                setup: r.arquivo(funcao)?,
+                versao: r.versao,
+                pagina: r.pagina,
+            })
+        })
+        .transpose()
+}
+
+/// Baixa o instalador do servidor para `pasta` e confere a impressão digital do catálogo.
+/// Devolve o caminho e a trava do arquivo (enquanto ela existir, ninguém troca o instalador).
+pub fn baixar_servidor(
+    r: &ReleaseServidor,
+    pasta: &Path,
+    avisar: Avisar,
+) -> Res<(PathBuf, fs::File)> {
+    let _ = fs::remove_dir_all(pasta);
+    fs::create_dir_all(pasta)?;
+    let destino = pasta.join(&r.setup.nome);
+    let trava = baixar_conferido(&r.setup, &r.versao, &destino, 97, avisar)?;
+    avisar(&json!({"percentual": 100, "etapa": "Pronto para instalar"}));
+    Ok((destino, trava))
+}
+
+// --------------------------------------------------------------------------------------------- //
+// Verificar
+// --------------------------------------------------------------------------------------------- //
 /// Procura versão nova. `automatica`: chamada sozinha (logo depois do login, com `ao_entrar`,
 /// ou de tempos em tempos com o programa aberto) — respeita a frequência escolhida, o
 /// "procurar sozinho" desligado e a versão pulada (devolve `{"disponivel": false}` sem ir à
-/// internet quando não é hora).
+/// internet quando não é hora). `exige_instalador`: esta instalação só recebe a versão pelo
+/// instalador, com permissão de administrador.
 pub fn verificar(automatica: bool, ao_entrar: bool) -> Res<Value> {
     let _consulta = CONSULTA.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut e = ler();
@@ -384,28 +618,41 @@ pub fn verificar(automatica: bool, ao_entrar: bool) -> Res<Value> {
         return Ok(json!({ "disponivel": false, "versao_atual": VERSAO, "consultou": false }));
     }
     let antes = e.clone();
-    let resultado = ultima_publicada(&mut e);
+    let lista = lista_releases(Some(&mut e));
     // A contagem recomeça a cada procura, deu certo ou não: um GitHub fora do ar não vira
     // uma consulta a cada abertura do programa.
     let e = guardar_consulta(&antes, &e, Some(agora.to_rfc3339())).unwrap_or_else(|_| ler());
-    let Some(r) = resultado? else {
-        return Ok(json!({
-            "disponivel": false,
-            "consultou": true,
-            "versao_atual": VERSAO,
-            "aviso": SEM_PUBLICACAO,
-        }));
+    let sem_publicacao = json!({
+        "disponivel": false,
+        "consultou": true,
+        "versao_atual": VERSAO,
+        "aviso": SEM_PUBLICACAO,
+    });
+    let Some(lista) = lista? else {
+        return Ok(sem_publicacao);
     };
-    let nova = mais_nova(&r.versao, VERSAO);
+    if candidatas(&lista).is_empty() {
+        return Ok(sem_publicacao);
+    }
+    let Some(r) = mais_nova_com(&lista, baiacu_atualizador::FILE_UPDATE, VERSAO)? else {
+        return Ok(json!({ "disponivel": false, "consultou": true, "versao_atual": VERSAO }));
+    };
     let suprimida = automatica && (!e.automatica || e.pular == r.versao);
+    let exige = exige_instalador(&r.catalogo);
+    let baixa = if exige {
+        baiacu_atualizador::FILE_INSTALLER
+    } else {
+        baiacu_atualizador::FILE_UPDATE
+    };
     Ok(json!({
-        "disponivel": nova && !suprimida,
+        "disponivel": !suprimida,
         "consultou": true,
         "versao_atual": VERSAO,
         "versao": r.versao,
         "pagina": r.pagina,
-        "tamanho": r.zip_tamanho,
+        "tamanho": r.catalogo.file(baixa).map_or(0, |f| f.size),
         "instalavel": instalado().is_some(),
+        "exige_instalador": exige,
     }))
 }
 
@@ -437,13 +684,29 @@ fn pasta_trabalho() -> PathBuf {
         .join(PASTA)
 }
 
-/// SHA-256 (hex minúsculo) de um arquivo.
-pub fn sha256_arquivo(caminho: &Path) -> Res<String> {
-    let mut f = fs::File::open(caminho)?;
+/// Abre o arquivo para leitura, sem deixar ninguém gravar nele nem apagá-lo enquanto aberto.
+fn abrir_travado(caminho: &Path) -> std::io::Result<fs::File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const SO_LEITURA: u32 = 0x0000_0001; // FILE_SHARE_READ
+        fs::OpenOptions::new()
+            .read(true)
+            .share_mode(SO_LEITURA)
+            .open(caminho)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::File::open(caminho)
+    }
+}
+
+/// SHA-256 (hex minúsculo) do que resta para ler.
+fn sha256_de(leitor: &mut impl Read) -> Res<String> {
     let mut h = Sha256::new();
     let mut buf = vec![0u8; 1 << 16];
     loop {
-        let n = f.read(&mut buf)?;
+        let n = leitor.read(&mut buf)?;
         if n == 0 {
             break;
         }
@@ -452,50 +715,50 @@ pub fn sha256_arquivo(caminho: &Path) -> Res<String> {
     Ok(hex::encode(h.finalize()))
 }
 
-/// O hash de um arquivo `.sha256` ("<hex>  nome" ou só "<hex>").
-pub fn hash_publicado(texto: &str) -> Option<String> {
-    let h = texto.split_whitespace().next()?.trim().to_ascii_lowercase();
-    (h.len() == 64 && h.bytes().all(|b| b.is_ascii_hexdigit())).then_some(h)
-}
-
-/// Extrai o zip em `destino`, recusando caminhos que saiam dela.
-pub fn extrair(zip: &Path, destino: &Path) -> Res<()> {
-    let mut arq = zip::ZipArchive::new(fs::File::open(zip)?)
-        .map_err(|e| erro(format!("O arquivo baixado não é um zip válido: {e}")))?;
-    for i in 0..arq.len() {
-        let mut item = arq
-            .by_index(i)
-            .map_err(|e| erro(format!("Zip danificado: {e}")))?;
-        let Some(relativo) = item.enclosed_name() else {
-            return Err(erro("O zip da atualização tem um caminho inválido."));
-        };
-        let alvo = destino.join(relativo);
-        if item.is_dir() {
-            fs::create_dir_all(&alvo)?;
-            continue;
+/// Baixa um arquivo da versão para `destino`, com o andamento de 0 a `ate` por cento, e confere
+/// a impressão digital do catálogo com o arquivo já travado. Devolve a trava: enquanto ela
+/// existir, o arquivo conferido não muda.
+fn baixar_conferido(
+    a: &Arquivo,
+    versao: &str,
+    destino: &Path,
+    ate: u64,
+    avisar: Avisar,
+) -> Res<fs::File> {
+    let etapa = format!("Baixando a versão {versao}");
+    let total = a.tamanho;
+    avisar(&json!({
+        "percentual": if total > 0 { json!(0) } else { Value::Null },
+        "etapa": etapa,
+    }));
+    let mut ultimo = -1i64;
+    sessao(120.0)?.baixar(&a.url, destino, &mut |lidos| {
+        if total > 0 {
+            let p = (lidos.min(total).saturating_mul(ate) / total) as i64;
+            if p != ultimo {
+                ultimo = p;
+                avisar(&json!({
+                    "percentual": p,
+                    "etapa": format!("{etapa} ({} de {} MB)", lidos / 1_048_576, total / 1_048_576),
+                }));
+            }
         }
-        if let Some(pai) = alvo.parent() {
-            fs::create_dir_all(pai)?;
-        }
-        let mut saida = fs::File::create(&alvo)?;
-        std::io::copy(&mut item, &mut saida)?;
+    })?;
+    avisar(&json!({"percentual": ate, "etapa": "Conferindo o arquivo baixado"}));
+    let mut trava = abrir_travado(destino)?;
+    if sha256_de(&mut trava)? != a.sha256 {
+        drop(trava);
+        let _ = fs::remove_file(destino);
+        return Err(erro(
+            "O arquivo baixado não confere com a impressão digital publicada (pode ter vindo corrompido). Nada foi alterado; tente de novo.",
+        ));
     }
-    Ok(())
+    Ok(trava)
 }
 
-/// A pasta, dentro da extração, que tem o executável (a raiz do zip ou uma subpasta).
-pub fn pasta_do_programa(extraido: &Path) -> Option<PathBuf> {
-    if extraido.join(NOME_EXE).is_file() {
-        return Some(extraido.to_path_buf());
-    }
-    fs::read_dir(extraido)
-        .ok()?
-        .filter_map(Result::ok)
-        .map(|e| e.path())
-        .find(|p| p.is_dir() && p.join(NOME_EXE).is_file())
-}
-
-/// Baixa e prepara a última versão (sem instalar). Devolve a versão preparada.
+/// Caminho simples: baixa e prepara a última versão (sem instalar). Na instalação
+/// compartilhada, quem baixa e confere é o serviço atualizador; na portátil, este processo.
+/// Devolve a versão preparada.
 pub fn baixar(versao_exibida: Option<&str>, avisar: Avisar) -> Res<Value> {
     #[cfg(windows)]
     {
@@ -512,76 +775,144 @@ pub fn baixar(versao_exibida: Option<&str>, avisar: Avisar) -> Res<Value> {
             "A última versão mudou. Procure por atualizações novamente.",
         ));
     }
-    if !mais_nova(&r.versao, VERSAO) {
-        return Err(erro(format!(
-            "Você já está na versão mais recente ({VERSAO})."
-        )));
-    }
     #[cfg(windows)]
     if caminhos::instalado_compartilhado() {
-        baiacu_atualizador::client::prepare(&caminhos::programa(), &r.versao, std::process::id(), |v| avisar(v)).map_err(|e| erro(e.to_string()))?;
-        return Ok(json!({"versao":r.versao,"protegido":true}));
+        if exige_instalador(&r.catalogo) {
+            return Err(erro(format!(
+                "A versão {} é instalada pelo instalador, com permissão de administrador.",
+                r.versao
+            )));
+        }
+        baiacu_atualizador::client::prepare(
+            &caminhos::programa(),
+            &r.versao,
+            std::process::id(),
+            |v| avisar(v),
+        )
+        .map_err(|e| erro(e.to_string()))?;
+        return Ok(json!({"versao": r.versao, "protegido": true}));
     }
+    let pacote = r.arquivo(baiacu_atualizador::FILE_UPDATE)?;
     let pasta = pasta_trabalho();
     let _ = fs::remove_dir_all(&pasta);
     fs::create_dir_all(&pasta)?;
-    avisar(&json!({"percentual": 0, "etapa": format!("Baixando a versão {}", r.versao)}));
-
-    let sha = sessao(30.0)?.get(&r.sha_url, &[])?;
-    if sha.status != 200 {
-        return Err(erro(
-            "Não foi possível baixar a impressão digital da versão nova.",
-        ));
-    }
-    let esperado = hash_publicado(&sha.texto())
-        .ok_or_else(|| erro("A impressão digital publicada está em formato inválido."))?;
-
-    let assinatura = sessao(30.0)?.get(&r.assinatura_url, &[])?;
+    // O pacote tem o manifesto assinado ao lado: o atualizador confere de novo antes de trocar.
+    let (url_assinatura, _) = r.anexo(&format!("{}.sig.json", pacote.nome))?;
+    let assinatura = sessao(30.0)?.get(&url_assinatura, &[])?;
     if assinatura.status != 200 {
         return Err(erro("Não foi possível baixar a assinatura."));
     }
     let manifesto =
         baiacu_atualizador::verify(&assinatura.corpo, baiacu_atualizador::PUBLIC_KEY, &r.versao)
             .map_err(|e| erro(format!("Assinatura inválida: {e}")))?;
-    if manifesto.sha256.to_ascii_lowercase() != esperado {
-        return Err(erro("O hash publicado diverge do manifesto assinado."));
+    if manifesto.sha256.to_ascii_lowercase() != pacote.sha256 || manifesto.file != pacote.nome {
+        return Err(erro("O pacote assinado não confere com o catálogo da versão."));
     }
     fs::write(pasta.join("release.sig.json"), &assinatura.corpo)?;
     let zip = pasta.join("release.zip");
-    let total = r.zip_tamanho;
-    if total == 0 {
-        avisar(&json!({"percentual": null, "etapa": format!("Baixando a versão {}", r.versao)}));
-    }
-    let mut ultimo = -1i64;
-    sessao(120.0)?.baixar(&r.zip_url, &zip, &mut |lidos| {
-        if total > 0 {
-            let p = (lidos.min(total).saturating_mul(90) / total) as i64;
-            if p != ultimo {
-                ultimo = p;
-                avisar(&json!({
-                    "percentual": p,
-                    "etapa": format!("Baixando a versão {} ({} de {} MB)", r.versao, lidos / 1_048_576, total / 1_048_576),
-                }));
-            }
-        }
-    })?;
-
-    avisar(&json!({"percentual": 92, "etapa": "Conferindo o arquivo baixado"}));
-    let obtido = sha256_arquivo(&zip)?;
-    if obtido != esperado {
-        let _ = fs::remove_file(&zip);
-        return Err(erro(
-            "O arquivo baixado não confere com a impressão digital publicada (pode ter vindo \
-             corrompido). Nada foi alterado; tente de novo.",
-        ));
-    }
-
+    drop(baixar_conferido(&pacote, &r.versao, &zip, 90, avisar)?);
     avisar(&json!({"percentual": 95, "etapa": "Preparando a instalação"}));
     let programa = baiacu_atualizador::extract(&zip, &pasta.join("novo"), &manifesto)
         .map_err(|e| erro(e.to_string()))?;
     fs::write(pasta.join("versao.txt"), &r.versao)?;
     avisar(&json!({"percentual": 100, "etapa": "Pronto para instalar"}));
     Ok(json!({ "versao": r.versao, "pasta": programa.to_string_lossy() }))
+}
+
+// --------------------------------------------------------------------------------------------- //
+// Pelo instalador (com permissão de administrador)
+// --------------------------------------------------------------------------------------------- //
+/// Caminho completo: baixa o instalador da versão, confere a impressão digital do catálogo e o
+/// abre com permissão de administrador (o Windows pergunta). `versao` igual à deste programa
+/// conclui a atualização feita pelo botão; mais nova, instala a versão nova. Roda no processo
+/// da tela, para o pedido de permissão aparecer na área de trabalho de quem clicou. Com o
+/// instalador aberto, o programa fecha para ele trocar os arquivos.
+pub fn pelo_instalador(versao: Option<&str>, avisar: Avisar) -> Res<Value> {
+    let versao = versao.ok_or_else(|| erro("Confirme a versão que deseja instalar."))?;
+    if !caminhos::instalado_compartilhado() || instalado().is_none() {
+        return Err(erro("Só a versão instalada usa o instalador."));
+    }
+    let release = if versao == VERSAO {
+        release_desta_versao()?
+    } else {
+        let lista = lista_releases(None)?.ok_or_else(|| erro(SEM_PUBLICACAO))?;
+        let r = mais_nova_com(&lista, baiacu_atualizador::FILE_UPDATE, VERSAO)?
+            .ok_or_else(|| erro(format!("Você já está na versão mais recente ({VERSAO}).")))?;
+        if r.versao != versao {
+            return Err(erro(
+                "A última versão mudou. Procure por atualizações novamente.",
+            ));
+        }
+        r
+    };
+    let instalador = release.arquivo(baiacu_atualizador::FILE_INSTALLER)?;
+    let pasta = std::env::temp_dir().join("BaiacuNFSe").join("instalador");
+    let _ = fs::remove_dir_all(&pasta);
+    fs::create_dir_all(&pasta)?;
+    let destino = pasta.join(&instalador.nome);
+    let trava = baixar_conferido(&instalador, &release.versao, &destino, 95, avisar)?;
+    avisar(&json!({"percentual": 100, "etapa": "Aguardando a permissão de administrador"}));
+    executar_como_administrador(&destino)?;
+    // A trava fica até o programa fechar: ninguém troca o instalador enquanto ele começa.
+    std::mem::forget(trava);
+    crate::registro::info(
+        "atualizacao",
+        &format!("instalador aberto versao={} atual={VERSAO}", release.versao),
+    );
+    Ok(json!({"versao": release.versao}))
+}
+
+/// Abre o programa pedindo permissão de administrador (UAC), sem esperar ele terminar.
+#[cfg(windows)]
+fn executar_como_administrador(programa: &Path) -> Res<()> {
+    use std::os::windows::ffi::OsStrExt;
+    use windows_sys::Win32::System::Com::{
+        COINIT_APARTMENTTHREADED, COINIT_DISABLE_OLE1DDE, CoInitializeEx, CoUninitialize,
+    };
+    use windows_sys::Win32::UI::Shell::{
+        SEE_MASK_FLAG_NO_UI, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW, ShellExecuteExW,
+    };
+    use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, SW_SHOWNORMAL};
+    const CANCELADO: i32 = 1223; // ERROR_CANCELLED: a pessoa não deu a permissão
+    let largo = |s: &std::ffi::OsStr| s.encode_wide().chain([0]).collect::<Vec<u16>>();
+    let verbo = largo("runas".as_ref());
+    let arquivo = largo(programa.as_os_str());
+    let pasta = largo(programa.parent().unwrap_or(programa).as_os_str());
+    // SAFETY: estrutura C só com inteiros e ponteiros; zerada é o estado inicial documentado.
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOASYNC | SEE_MASK_FLAG_NO_UI;
+    // A janela em primeiro plano é a do Baiacu (quem clicou): o pedido de permissão vem na frente.
+    info.hwnd = unsafe { GetForegroundWindow() };
+    info.lpVerb = verbo.as_ptr();
+    info.lpFile = arquivo.as_ptr();
+    info.lpDirectory = pasta.as_ptr();
+    info.nShow = SW_SHOWNORMAL as i32;
+    // SAFETY: os textos vivem até o fim da função; o COM é desfeito só se esta chamada o iniciou.
+    let com = unsafe {
+        CoInitializeEx(
+            std::ptr::null(),
+            (COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE) as u32,
+        )
+    };
+    let ok = unsafe { ShellExecuteExW(&mut info) } != 0;
+    let falha = std::io::Error::last_os_error();
+    if com >= 0 {
+        unsafe { CoUninitialize() };
+    }
+    if ok {
+        return Ok(());
+    }
+    Err(erro(if falha.raw_os_error() == Some(CANCELADO) {
+        "A permissão de administrador não foi dada. Nada foi alterado.".to_string()
+    } else {
+        format!("Não foi possível abrir o instalador: {falha}")
+    }))
+}
+
+#[cfg(not(windows))]
+fn executar_como_administrador(_programa: &Path) -> Res<()> {
+    Err(erro("O instalador existe só no Windows."))
 }
 
 // --------------------------------------------------------------------------------------------- //
@@ -671,7 +1002,6 @@ pub fn instalar(versao_confirmada: Option<&str>) -> Res<Value> {
 #[cfg(test)]
 mod testes {
     use super::*;
-    use std::io::Write;
 
     #[test]
     fn intervalo_da_procura_automatica() {
@@ -711,58 +1041,124 @@ mod testes {
         assert_eq!(partes("v1.2"), vec![1, 2]);
     }
 
-    #[test]
-    fn le_release_do_github() {
-        let v = json!({
-            "tag_name": "v0.9.1",
-            "body": "Correções",
-            "html_url": "https://github.com/x/y/releases/tag/v0.9.1",
-            "assets": [
-                {"name": "Baiacu-NFS-e-0.9.1-windows.zip", "size": 1000,
-                 "browser_download_url": "https://exemplo/zip"},
-                {"name": "Baiacu-NFS-e-0.9.1-windows.zip.sha256", "size": 90,
-                 "browser_download_url": "https://exemplo/sha"},
-                {"name": "Baiacu-NFS-e-0.9.1-windows.zip.sig.json", "browser_download_url": "https://exemplo/sig"}
-            ]
-        });
-        let r = release_de(&v).unwrap();
-        assert_eq!(r.versao, "0.9.1");
-        assert_eq!(r.zip_url, "https://exemplo/zip");
-        assert_eq!(r.sha_url, "https://exemplo/sha");
-        // Sem o .sha256 não instala.
-        let mut sem = v.clone();
-        sem["assets"].as_array_mut().unwrap().pop();
-        assert!(release_de(&sem).is_err());
+    fn catalogo(versao: &str, arquivos: &[(&str, &str)]) -> Catalog {
+        Catalog {
+            product: baiacu_atualizador::PRODUCT_CATALOG.into(),
+            version: versao.into(),
+            files: arquivos
+                .iter()
+                .map(|(funcao, nome)| {
+                    (
+                        funcao.to_string(),
+                        baiacu_atualizador::CatalogFile {
+                            name: nome.to_string(),
+                            sha256: "AB".repeat(32),
+                            size: 7,
+                        },
+                    )
+                })
+                .collect(),
+            installer_min: "1.0.0.8".into(),
+        }
+    }
+
+    fn anexo(nome: &str) -> Value {
+        json!({"name": nome, "browser_download_url": format!("https://x/{nome}"), "size": 10})
     }
 
     #[test]
-    fn hash_e_extracao() {
-        let h = "a".repeat(64);
-        assert_eq!(
-            hash_publicado(&format!("{h}  arquivo.zip\n")),
-            Some(h.clone())
-        );
-        assert_eq!(hash_publicado("xyz"), None);
+    fn candidatas_sao_as_releases_com_catalogo_da_mais_nova_para_tras() {
+        let lista = json!([
+            {"tag_name": "v1.0.0.9", "draft": false, "prerelease": false,
+             "assets": [anexo("Baiacu-NFS-e-1.0.0.9-release.json")]},
+            {"tag_name": "v1.0.0.11", "draft": true, "prerelease": false,
+             "assets": [anexo("Baiacu-NFS-e-1.0.0.11-release.json")]},
+            {"tag_name": "v1.0.0.12", "draft": false, "prerelease": true,
+             "assets": [anexo("Baiacu-NFS-e-1.0.0.12-release.json")]},
+            // Sem catálogo (as versões até a 1.0.0.7): não é candidata.
+            {"tag_name": "v1.0.0.13", "draft": false, "prerelease": false,
+             "assets": [anexo("Baiacu-NFS-e-1.0.0.13-windows.zip")]},
+            // O catálogo tem de ser o da própria versão.
+            {"tag_name": "v1.0.0.14", "draft": false, "prerelease": false,
+             "assets": [anexo("Baiacu-NFS-e-1.0.0.9-release.json")]},
+            {"tag_name": "v1.0.0.10", "draft": false, "prerelease": false,
+             "assets": [anexo("Baiacu-NFS-e-1.0.0.10-release.json")]},
+            {"tag_name": "v1.0.0.8", "draft": false, "prerelease": false,
+             "assets": [anexo("Baiacu-NFS-e-1.0.0.8-release.json")]},
+        ]);
+        let versoes: Vec<String> = candidatas(&lista).into_iter().map(versao_da_tag).collect();
+        assert_eq!(versoes, ["1.0.0.10", "1.0.0.9", "1.0.0.8"]);
+        assert!(candidatas(&json!([])).is_empty());
+        assert!(candidatas(&json!({"message": "Not Found"})).is_empty());
+    }
 
-        let base = std::env::temp_dir().join(format!("baiacu_teste_{}", std::process::id()));
+    #[test]
+    fn arquivos_vem_do_catalogo_e_dos_anexos() {
+        let v = json!({
+            "tag_name": "v1.0.0.9",
+            "html_url": "https://github.com/x/y/releases/tag/v1.0.0.9",
+            "assets": [
+                anexo("Baiacu-NFS-e-1.0.0.9-windows.zip"),
+                anexo("Baiacu-NFS-e-1.0.0.9-windows.zip.sig.json"),
+                anexo("Baiacu-NFS-e-1.0.0.9-release.json"),
+            ]
+        });
+        let r = release_de(
+            &v,
+            catalogo(
+                "1.0.0.9",
+                &[
+                    ("atualizacao", "Baiacu-NFS-e-1.0.0.9-windows.zip"),
+                    ("instalador", "Baiacu-NFS-e-1.0.0.9-windows-x64-setup.exe"),
+                ],
+            ),
+        );
+        assert_eq!(r.versao, "1.0.0.9");
+        assert!(r.pagina.ends_with("/v1.0.0.9"));
+        let pacote = r.arquivo(baiacu_atualizador::FILE_UPDATE).unwrap();
+        assert_eq!(pacote.url, "https://x/Baiacu-NFS-e-1.0.0.9-windows.zip");
+        assert_eq!(pacote.sha256, "ab".repeat(32)); // comparado em minúsculas
+        assert_eq!(pacote.tamanho, 7); // o tamanho do catálogo vale
+        assert!(r.anexo("Baiacu-NFS-e-1.0.0.9-windows.zip.sig.json").is_ok());
+        // No catálogo, mas não anexado à release.
+        let erro = r.arquivo(baiacu_atualizador::FILE_INSTALLER).unwrap_err();
+        assert!(erro.msg.contains("Baiacu-NFS-e-1.0.0.9-windows-x64-setup.exe"));
+        // Fora do catálogo.
+        let erro = r.arquivo(baiacu_atualizador::FILE_SERVER).unwrap_err();
+        assert!(erro.msg.contains("instalador do servidor"));
+    }
+
+    #[test]
+    fn instalador_minimo() {
+        // Sem registro: nenhum instalador desde a 1.0.0.8 (atualizada pelo botão da 1.0.0.7).
+        assert!(falta_instalador("1.0.0.8", None));
+        assert!(!falta_instalador("1.0.0.8", Some("1.0.0.8")));
+        assert!(!falta_instalador("1.0.0.8", Some("1.0.0.10")));
+        assert!(falta_instalador("1.0.0.10", Some("1.0.0.9")));
+        assert!(!mais_nova(INSTALADOR_MINIMO, VERSAO), "o mínimo não passa da própria versão");
+    }
+
+    #[test]
+    fn arquivo_conferido_fica_travado() {
+        let base = std::env::temp_dir().join(format!("baiacu_trava_{}", std::process::id()));
         let _ = fs::remove_dir_all(&base);
         fs::create_dir_all(&base).unwrap();
-        let zip_path = base.join("p.zip");
+        let caminho = base.join("instalador.exe");
+        fs::write(&caminho, b"conteudo").unwrap();
+        let mut trava = abrir_travado(&caminho).unwrap();
+        assert_eq!(
+            sha256_de(&mut trava).unwrap(),
+            hex::encode(Sha256::digest(b"conteudo"))
+        );
+        // Ler continua possível (o instalador lê a si mesmo); gravar e apagar, não.
+        assert_eq!(fs::read(&caminho).unwrap(), b"conteudo");
+        #[cfg(windows)]
         {
-            let mut w = zip::ZipWriter::new(fs::File::create(&zip_path).unwrap());
-            let o = zip::write::SimpleFileOptions::default();
-            w.start_file(format!("Baiacu NFS-e/{NOME_EXE}"), o).unwrap();
-            w.write_all(b"exe").unwrap();
-            w.start_file("Baiacu NFS-e/data/dll/nucleo.dll", o).unwrap();
-            w.write_all(b"dll").unwrap();
-            w.finish().unwrap();
+            assert!(fs::OpenOptions::new().write(true).open(&caminho).is_err());
+            assert!(fs::remove_file(&caminho).is_err());
         }
-        let destino = base.join("novo");
-        extrair(&zip_path, &destino).unwrap();
-        let p = pasta_do_programa(&destino).unwrap();
-        assert!(p.ends_with("Baiacu NFS-e"));
-        assert!(p.join("data/dll/nucleo.dll").is_file());
-        assert_eq!(sha256_arquivo(&p.join(NOME_EXE)).unwrap().len(), 64);
+        drop(trava);
+        fs::remove_file(&caminho).unwrap();
         let _ = fs::remove_dir_all(&base);
     }
 }

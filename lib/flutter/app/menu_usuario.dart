@@ -822,7 +822,10 @@ void abrirMenuUsuario(App app) {
   chamar<String?>('usuarios.codigo_proprio')
       .then((c) => codigoAtual = (c == null || c.isEmpty) ? null : c)
       .catchError((Object e) {
-        registrar('Não foi possível ler o código de autorização: $e', nivel: 'error');
+        registrar(
+          'Não foi possível ler o código de autorização: $e',
+          nivel: 'error',
+        );
         return null;
       })
       .whenComplete(() {

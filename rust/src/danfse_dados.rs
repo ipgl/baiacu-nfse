@@ -366,7 +366,7 @@ pub fn ler(xml: &[u8]) -> Res<Value> {
             "deduct_reduc_amount":if filho(infd,"finNFSe").is_some() {soma(&[&ded,&ded_calculada])} else {soma(&[ded_anterior,&ree])},"discount_unconditioned":"-","calculation_basis":moeda(&t(val,"vBC")),"aliq_applied":percentual(&t(val,"pAliqAplic")),
             "issqn_retention":dominio("TP_RET_ISSQN",&t(dps,"tpRetISSQN"),"-"),"issqn_cleared":moeda(&iss)},
         "total_value":{"service_amount":moeda(&vserv),"discount_conditioned":"-","discount_unconditioned":"-","total_retentions":moeda(&t(val,"vTotalRet")),"net_value":moeda(&t(val,"vLiq")),"total_ibscbs":"-","net_value_ibscbs":"-"},
-        "taker":pessoa(achar(dps,"toma"),true),"intermed":pessoa(achar(dps,"interm"),true),"dest":pessoa(achar(ibsd,"dest"),false),
+        "taker":pessoa(achar(dps,"toma"),true),"intermed":pessoa(achar(dps,"interm"),true),"dest":pessoa(filho(infd,"dest").or(achar(ibsd,"dest")),false),
     });
     let susp = achar(dps, "exigSusp");
     let tiposusp = dominio("TP_SUSP", &t(susp, "tpSusp"), "");

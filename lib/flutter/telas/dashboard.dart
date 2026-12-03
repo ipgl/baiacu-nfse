@@ -469,8 +469,8 @@ class _TelaDashboardState extends State<TelaDashboard> {
                             ),
                             BotaoIcone(
                               _mostrar
-                                  ? Icons.visibility_off
-                                  : Icons.visibility,
+                                  ? Icons.visibility
+                                  : Icons.visibility_off,
                               dica: _mostrar
                                   ? 'Ocultar valores'
                                   : 'Mostrar valores',

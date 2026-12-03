@@ -1,0 +1,52 @@
+# syntax=docker/dockerfile:1
+FROM --platform=$BUILDPLATFORM rust:1.99.1-slim-bookworm AS compilador
+ARG BUILDARCH
+ARG TARGETARCH
+ARG CARGO_BUILD_JOBS=2
+RUN set -eu; \
+    case "$TARGETARCH" in \
+      amd64) triplet=x86_64-linux-gnu; gcc=gcc-x86-64-linux-gnu;; \
+      arm64) triplet=aarch64-linux-gnu; gcc=gcc-aarch64-linux-gnu;; \
+      *) exit 1;; \
+    esac; \
+    if [ "$BUILDARCH" != "$TARGETARCH" ]; then dpkg --add-architecture "$TARGETARCH"; fi; \
+    apt-get update; \
+    apt-get install -y --no-install-recommends build-essential ca-certificates pkg-config \
+      "$gcc" "libssl-dev:$TARGETARCH" "libxml2-dev:$TARGETARCH"; \
+    rustup target add "${triplet%-linux-gnu}-unknown-linux-gnu"; \
+    rm -rf /var/lib/apt/lists/*
+WORKDIR /fonte/rust
+COPY rust/Cargo.toml rust/Cargo.lock rust/build.rs ./
+COPY rust/atualizador ./atualizador
+COPY rust/recursos ./recursos
+COPY rust/src ./src
+
+FROM compilador AS binario
+RUN --mount=type=cache,id=baiacu-cargo-registro,target=/usr/local/cargo/registry \
+    --mount=type=cache,id=baiacu-cargo-${TARGETARCH},target=/fonte/rust/target,sharing=locked \
+    set -eu; \
+    case "$TARGETARCH" in amd64) triplet=x86_64-linux-gnu;; arm64) triplet=aarch64-linux-gnu;; esac; \
+    alvo="${triplet%-linux-gnu}-unknown-linux-gnu"; \
+    if [ "$BUILDARCH" != "$TARGETARCH" ]; then \
+      export "CARGO_TARGET_$(echo "$alvo" | tr '[:lower:]-' '[:upper:]_')_LINKER=$triplet-gcc"; \
+    fi; \
+    export PKG_CONFIG_ALLOW_CROSS=1 PKG_CONFIG_LIBDIR="/usr/lib/$triplet/pkgconfig"; \
+    cargo build --release --locked --target "$alvo" --features servidor --bin baiacu-servidor; \
+    install -Dm755 "target/$alvo/release/baiacu-servidor" "/saida/$TARGETARCH/baiacu-servidor"
+
+FROM debian:bookworm-slim AS servidor
+ARG TARGETARCH
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates libssl3 libxml2 tzdata \
+    && rm -rf /var/lib/apt/lists/* \
+    && install -d -m 0700 -o 10001 -g 10001 /dados \
+    && ln -s /opt/baiacu/baiacu-servidor /usr/local/bin/baiacu-painel
+COPY --from=binario /saida/$TARGETARCH/baiacu-servidor /opt/baiacu/baiacu-servidor
+COPY configs /opt/baiacu/configs
+COPY build/web /opt/baiacu/painel-web
+COPY docker/compose.yaml /opt/baiacu/compose.yaml
+COPY LICENSE.md /opt/baiacu/
+ENV BAIACU_DADOS=/dados TZ=America/Sao_Paulo
+USER 10001:10001
+ENTRYPOINT ["/opt/baiacu/baiacu-servidor"]
+CMD ["--servir"]

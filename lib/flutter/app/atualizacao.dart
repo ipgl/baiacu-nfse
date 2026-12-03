@@ -1,6 +1,10 @@
 // Atualização do programa: a procura sozinha ao entrar (no máximo uma vez por dia), o botão
 // "Atualização disponível" no topo e a janela que baixa, confere e instala a versão nova.
-// O núcleo consulta a release, baixa o pacote e aciona o atualizador.
+// O núcleo consulta a release, baixa o pacote e aciona o atualizador. Quando a versão pede o
+// instalador (ou falta concluir uma atualização feita pelo botão), o núcleo baixa o instalador
+// e o abre com permissão de administrador; o programa fecha para ele trocar os arquivos.
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../kit/flet.dart';
@@ -54,23 +58,86 @@ Future<void> procurarAtualizacao(
   }
 }
 
-/// Instalação atualizada pelo botão desde a 1.0.0.2: sem o serviço de dados, os bancos abrem no
-/// modo antigo. Só o nível 4 é avisado (é quem pode rodar o instalador), uma vez por sessão.
-void avisarModoAntigo(App app) {
-  if (!app.viva || app.usuario.nivel < 4) return;
+final _concluirOferecido = Expando<bool>();
+
+/// Instalação atualizada pelo botão a partir de uma versão anterior (ou sem o serviço de
+/// dados): falta rodar o instalador desta versão uma vez. Quem pode instalar atualizações vê o
+/// convite uma vez por sessão; ele fica também em Configurações › Avançado › Atualizações.
+void oferecerConcluirAtualizacao(App app) {
+  if (!app.viva || _concluirOferecido[app] == true) return;
+  if (!app.temPermissao('config.atualizacao.instalar', somenteLogado: true)) {
+    return;
+  }
+  final Map<String, dynamic> estado;
   try {
-    if (jaMapa('atualizacao.estado')['modo_antigo'] != true) return;
+    estado = jaMapa('atualizacao.estado');
   } catch (_) {
     return;
   }
-  app.toast(
-    'Para ativar a nova proteção dos dados, execute o instalador uma vez '
-    '(Configurações › Avançado › Atualizações).',
-  );
+  if (estado['instalacao_incompleta'] != true) return;
+  // Uma versão nova que já pede o instalador conclui tudo de uma vez.
+  if (atualizacaoDisponivel.value?['exige_instalador'] == true) return;
+  if (app.ocupado || app.dialogos.isNotEmpty) {
+    app.agendar(
+      const Duration(seconds: 2),
+      () => oferecerConcluirAtualizacao(app),
+    );
+    return;
+  }
+  _concluirOferecido[app] = true;
   registrar(
-    'Instalação sem o serviço de dados (atualizada pelo botão): aviso mostrado ao nível 4.',
+    'Instalação sem o instalador desta versão (atualizada pelo botão): convite para concluir '
+    'a atualização mostrado.',
     nivel: 'warning',
   );
+  concluirAtualizacao(app, estado);
+}
+
+/// A janela "Concluir a atualização": roda o instalador desta versão.
+void concluirAtualizacao(App app, [Map<String, dynamic>? estado]) {
+  if (app.dialogos.any((d) => d.marcador == 'concluir_atualizacao')) return;
+  final String versao;
+  try {
+    versao = '${(estado ?? jaMapa('atualizacao.estado'))['versao'] ?? ''}';
+  } catch (e) {
+    app.toast('$e', erro: true);
+    return;
+  }
+  late final Dialogo d;
+  d = Dialogo(
+    largura: 560,
+    marcador: 'concluir_atualizacao',
+    titulo: (_) => app.tituloComX('Concluir a atualização'),
+    conteudo: (_) => Tx(
+      'O Baiacu foi atualizado para a versão $versao pelo botão. Para terminar, falta rodar o '
+      'instalador desta versão uma vez: ele atualiza o atualizador e o serviço de dados e '
+      'ajusta as permissões das pastas. O Windows vai pedir a permissão de um administrador. '
+      'Seus dados não são alterados, e no fim o instalador oferece abrir o Baiacu de novo.',
+      tema: (_) => const TextStyle(fontSize: Letra.texto),
+      idLayout: 'Texto.atualizacao.concluir',
+    ),
+    acoes: (_) => [
+      Botao.contorno(
+        'Depois',
+        aoClicar: () => app.fecharEsta(d),
+        idLayout: 'Atualizacao.botaoConcluirDepois',
+      ),
+      Botao(
+        'Concluir agora',
+        icone: Icons.admin_panel_settings,
+        fundo: _verde,
+        cor: Colors.white,
+        aoClicar: () {
+          app.fecharEsta(d);
+          unawaited(_peloInstalador(app, versao));
+        },
+        idLayout: 'Atualizacao.botaoConcluirAgora',
+      ),
+    ],
+    alinhamentoAcoes: MainAxisAlignment.end,
+    idLayout: 'Janela.atualizacao.concluir',
+  );
+  app.mostrarDialogo(d);
 }
 
 void mostrarAtualizacaoDisponivel(
@@ -137,14 +204,11 @@ class BotaoAtualizacao extends StatelessWidget {
                         color: _verde,
                       ),
                       const SizedBox(width: 6),
-                      Text(
-                        'Atualização disponível',
-                        style: const TextStyle(
+                      Tx('Atualização disponível', tema: (_) => const TextStyle(
                           fontSize: Letra.texto,
                           fontWeight: FontWeight.w600,
                           color: _verde,
-                        ),
-                      ),
+                        ), idLayout: 'Texto.atualizacao.atualizacaoDisponivel'),
                     ],
                   ),
                 ),
@@ -168,6 +232,8 @@ void abrirAtualizacao(App app) {
   _avisoExibido[app] = versao;
   final pagina = '${info['pagina'] ?? ''}'.trim();
   final instalavel = info['instalavel'] == true;
+  // Esta instalação só recebe a versão pelo instalador, com permissão de administrador.
+  final peloInstalador = instalavel && info['exige_instalador'] == true;
   final mb = ((info['tamanho'] as num?) ?? 0) / 1048576;
   var pulando = false;
   void abrirPagina() {
@@ -199,12 +265,19 @@ void abrirAtualizacao(App app) {
         mainAxisSize: MainAxisSize.min,
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          Text(
-            'Você usa a versão ${info['versao_atual']}. A atualização mantém todos os seus '
+          Tx('Você usa a versão ${info['versao_atual']}. A atualização mantém todos os seus '
             'dados (cadastros, notas, certificados e configurações).'
-            '${mb > 0 ? ' Download de ${mb.toStringAsFixed(0)} MB.' : ''}',
-            style: const TextStyle(fontSize: Letra.texto),
-          ),
+            '${mb > 0 ? ' Download de ${mb.toStringAsFixed(0)} MB.' : ''}', tema: (_) => const TextStyle(fontSize: Letra.texto), idLayout: 'Texto.atualizacao.texto202'),
+          if (peloInstalador) ...[
+            const SizedBox(height: 10),
+            Tx(
+              'Esta versão é instalada pelo instalador do Baiacu: o Windows vai pedir a '
+              'permissão de um administrador. O instalador atualiza também o atualizador e o '
+              'serviço de dados, e no fim oferece abrir o Baiacu de novo.',
+              tema: (_) => const TextStyle(fontSize: Letra.texto),
+              idLayout: 'Texto.atualizacao.peloInstalador',
+            ),
+          ],
           if (instalavel && pagina.isNotEmpty) ...[
             const SizedBox(height: 8),
             Align(
@@ -221,14 +294,11 @@ void abrirAtualizacao(App app) {
           ],
           if (!instalavel) ...[
             const SizedBox(height: 10),
-            Text(
-              'Esta cópia do programa não pode se atualizar sozinha (modo de desenvolvimento). '
-              'Baixe a versão nova pela página do projeto.',
-              style: TextStyle(
+            Tx('Esta cópia do programa não pode se atualizar sozinha (modo de desenvolvimento). '
+              'Baixe a versão nova pela página do projeto.', tema: (_) => TextStyle(
                 fontSize: Letra.apoio,
                 color: esquema.onSurfaceVariant,
-              ),
-            ),
+              ), idLayout: 'Texto.atualizacao.texto224'),
           ],
         ],
       );
@@ -264,7 +334,7 @@ void abrirAtualizacao(App app) {
                 app.fecharEsta(d);
                 app.toast(
                   'A versão $versao não será mais oferecida. Você pode procurar de novo em '
-                  'Configurações › Avançado › Atualizações.',
+                  'Configurações › Geral › Atualizações.',
                 );
               },
         idLayout: 'Atualizacao.botaoPular',
@@ -278,7 +348,19 @@ void abrirAtualizacao(App app) {
             idLayout: 'Atualizacao.botaoDepois',
           ),
           const SizedBox(width: 8),
-          if (instalavel)
+          if (peloInstalador)
+            Botao(
+              'Atualizar (administrador)',
+              icone: Icons.admin_panel_settings,
+              fundo: _verde,
+              cor: Colors.white,
+              aoClicar: () {
+                app.fecharEsta(d);
+                unawaited(_peloInstalador(app, versao));
+              },
+              idLayout: 'Atualizacao.botaoAtualizarAdministrador',
+            )
+          else if (instalavel)
             Botao(
               'Atualizar agora',
               icone: Icons.download,
@@ -308,6 +390,93 @@ void abrirAtualizacao(App app) {
 
 bool _baixando = false;
 
+/// A janela com a etapa e a barra de andamento de um download.
+({Dialogo janela, ValueNotifier<Map<String, Object?>> andamento})
+_janelaDeAndamento(String titulo) {
+  final andamento = ValueNotifier<Map<String, Object?>>({
+    'etapa': 'Preparando o download…',
+    'percentual': null,
+  });
+  final janela = Dialogo(
+    largura: 480,
+    titulo: (_) => LinhaTitulo([textoTitulo(titulo)]),
+    conteudo: (_) => ValueListenableBuilder<Map<String, Object?>>(
+      valueListenable: andamento,
+      builder: (context, estado, _) {
+        final percentual = estado['percentual'] as num?;
+        return Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Tx('${estado['etapa']}', tema: (_) => const TextStyle(fontSize: Letra.texto), idLayout: 'Texto.atualizacao.texto337'),
+            const SizedBox(height: 16),
+            LinearProgressIndicator(
+              value: percentual == null
+                  ? null
+                  : (percentual / 100).clamp(0.0, 1.0),
+            ),
+            const SizedBox(height: 8),
+            if (percentual != null)
+              Tx('${percentual.round()}%', alinhar: TextAlign.right, idLayout: 'Texto.atualizacao.texto349'),
+          ],
+        );
+      },
+    ), idLayout: 'Janela.atualizacao.download',
+  );
+  return (janela: janela, andamento: andamento);
+}
+
+/// Caminho completo: o núcleo baixa o instalador da versão, confere a impressão digital e o
+/// abre com permissão de administrador (o Windows pergunta). Aberto o instalador, o programa
+/// fecha para ele trocar os arquivos. [versao] igual à atual conclui a atualização feita
+/// pelo botão.
+Future<void> _peloInstalador(App app, String versao) async {
+  if (_baixando) return;
+  if (app.ocupado) {
+    app.toast(
+      'Conclua a operação em andamento antes de instalar a atualização.',
+      erro: true,
+    );
+    return;
+  }
+  if (!await app.autorizarAcao('config.atualizacao.instalar')) return;
+  if (_baixando || !app.viva) return;
+  _baixando = true;
+  final h = app.toastProgresso('Baixando o instalador da versão $versao…');
+  final (:janela, :andamento) = _janelaDeAndamento('Baixando o instalador');
+  app.mostrarDialogo(janela);
+  app.emSegundoPlano(() async {
+    try {
+      await Nucleo.chamarAcompanhando<Map>(
+        'atualizacao.pelo_instalador',
+        {'versao': versao},
+        aoAvisar: (aviso) {
+          if (aviso is Map && aviso['etapa'] != null) {
+            andamento.value = {
+              'etapa': '${aviso['etapa']}',
+              'percentual': aviso['percentual'],
+            };
+            app.toastAndamento(h, '${aviso['etapa']}…');
+          }
+        },
+      );
+      app.toastFim(h, 'Instalador aberto. O Baiacu fecha para ele trocar os arquivos.');
+      registrar('Instalador da versão $versao aberto: fechando para instalar.');
+      // Fora do trabalho em segundo plano: fechar o programa espera ele terminar.
+      app.agendar(
+        const Duration(milliseconds: 100),
+        () => unawaited(app.fechar()),
+      );
+    } catch (e) {
+      app.toastFim(h, '$e', erro: true);
+    } finally {
+      app.fecharEsta(janela);
+      andamento.dispose();
+      _baixando = false;
+    }
+  });
+}
+
 void _baixarEInstalar(App app, String versao) {
   if (!app.temPermissao('config.atualizacao.preparar')) {
     app.exigirPermissao(
@@ -319,39 +488,7 @@ void _baixarEInstalar(App app, String versao) {
   if (_baixando) return;
   _baixando = true;
   final h = app.toastProgresso('Baixando a versão $versao…');
-  final andamento = ValueNotifier<Map<String, Object?>>({
-    'etapa': 'Preparando o download…',
-    'percentual': null,
-  });
-  final janela = Dialogo(
-    largura: 480,
-    titulo: (_) => LinhaTitulo([textoTitulo('Baixando a atualização')]),
-    conteudo: (_) => ValueListenableBuilder<Map<String, Object?>>(
-      valueListenable: andamento,
-      builder: (context, estado, _) {
-        final percentual = estado['percentual'] as num?;
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(
-              '${estado['etapa']}',
-              style: const TextStyle(fontSize: Letra.texto),
-            ),
-            const SizedBox(height: 16),
-            LinearProgressIndicator(
-              value: percentual == null
-                  ? null
-                  : (percentual / 100).clamp(0.0, 1.0),
-            ),
-            const SizedBox(height: 8),
-            if (percentual != null)
-              Text('${percentual.round()}%', textAlign: TextAlign.right),
-          ],
-        );
-      },
-    ),
-  );
+  final (:janela, :andamento) = _janelaDeAndamento('Baixando a atualização');
   app.mostrarDialogo(janela);
   app.emSegundoPlano(() async {
     try {
@@ -392,11 +529,8 @@ void _confirmar(App app, String versao) {
   d = Dialogo(
     largura: 480,
     titulo: (_) => app.tituloComX('Instalar a versão $versao'),
-    conteudo: (_) => const Text(
-      'O programa vai fechar, instalar a versão nova e abrir de novo sozinho em alguns '
-      'segundos. Seus dados não são alterados.',
-      style: TextStyle(fontSize: Letra.texto),
-    ),
+    conteudo: (_) => Tx('O programa vai fechar, instalar a versão nova e abrir de novo sozinho em alguns '
+      'segundos. Seus dados não são alterados.', tema: (_) => TextStyle(fontSize: Letra.texto), idLayout: 'Texto.atualizacao.texto395'),
     acoes: (_) => [
       Botao.contorno(
         'Instalar depois',

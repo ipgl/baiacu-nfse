@@ -11,6 +11,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import '../acesso/acesso.dart';
+import '../diagnostico.dart';
 import '../kit/campo.dart';
 import '../kit/flet.dart';
 import '../nucleo.dart';
@@ -106,6 +107,22 @@ Future<void> registrar(
   });
 }
 
+/// O nível do log decide o que a tela grava: o diagnóstico (debug) e a trilha da tela (só em
+/// "Debug + trilha da tela"). No modo cliente vale o nível do servidor, onde o log fica.
+Future<void> lerNivelDoLog() async {
+  try {
+    aplicarNivelDoLog(await chamar<String>('registro.nivel'));
+  } catch (_) {
+    // Sem resposta (núcleo ainda fechado, servidor de versão anterior): fica como estava.
+  }
+}
+
+/// A trilha e o diagnóstico da tela seguem o nível ("normal", "debug" ou "debug_trilha").
+void aplicarNivelDoLog(String nivel) {
+  Trilha.gravando = nivel == 'debug_trilha';
+  Diagnostico.seguirNivel(nivel);
+}
+
 /// Rótulo do campo de busca das telas de notas (o núcleo é quem sabe por onde a busca procura).
 final String rotuloDaBusca = ja<String>('busca.rotulo');
 
@@ -178,8 +195,84 @@ mixin TelaGuardada<T extends StatefulWidget> on State<T> {
 }
 
 class App {
-  App(this.usuario, {required this.aoSair, required this.aoMudarAparencia}) {
+  App(this.usuario, {
+    required this.aoSair,
+    required this.aoMudarAparencia,
+    this.sairDoServidor,
+  }) {
     _iniciar();
+  }
+
+  App._paraConectar(this.usuario, {
+    required this.aoSair,
+    required this.aoMudarAparencia,
+    required this.sairDoServidor,
+  });
+
+  static Future<App> conectar(
+    Usuario usuario, {
+    required VoidCallback aoSair,
+    required VoidCallback aoMudarAparencia,
+    required Future<void> Function() sairDoServidor,
+  }) async {
+    final app = App._paraConectar(usuario,
+      aoSair: aoSair,
+      aoMudarAparencia: aoMudarAparencia,
+      sairDoServidor: sairDoServidor,
+    );
+    final dados = await (
+      chamar<Map<String, dynamic>>('permissoes.carregar'),
+      chamar<Map<String, dynamic>>('aparencia.carregar'),
+      chamar<List>('cadastro.list_prestadores'),
+      chamar<String>('cadastro.ultimo_prestador', {'usuario_id': usuario.id}),
+      _lerRegrasServidor(),
+    ).wait;
+    app.regrasServidor = dados.$5;
+    final disponiveis = dados.$3.cast<Map<String, dynamic>>();
+    // A listagem do núcleo já vem filtrada pelos vínculos do operador.
+    app._usarEntrada(dados.$1, dados.$2, disponiveis, dados.$4);
+    final p = app.prestador;
+    final escopo = {if (p.isNotEmpty) 'prestador': p};
+    final preferencias = await (
+      p.isEmpty ? Future.value('') : chamar<String>('cadastro.active_cert', escopo),
+      p.isEmpty ? Future.value(ambProducao) : chamar<String>('cadastro.get_ambiente', escopo),
+      Preferencias.ler('ui.pdf_nativo', prestador: p),
+      Preferencias.ler(metaMinimizarAoFechar, prestador: p),
+      chamar<String?>('usuarios.get_foto', {'usuario_id': usuario.id}),
+    ).wait;
+    app.cert = preferencias.$1;
+    app.ambiente = p.isEmpty ? preferencias.$2 : app.ambienteDoCliente(p, preferencias.$2);
+    app.pdfNativo = preferencias.$3 != '0';
+    app.minimizarAoFechar = preferencias.$4 == '1';
+    app._usarFoto(preferencias.$5);
+    HardwareKeyboard.instance.addHandler(app._tecla);
+    app.aoTrocarPrestador.add(app.acompanharServidor);
+    app.acompanharServidor();
+    return app;
+  }
+
+  final Future<void> Function()? sairDoServidor;
+
+  StreamSubscription<Map<String, dynamic>>? _eventosServidor;
+
+  void acompanharServidor() {
+    final anterior = _eventosServidor;
+    if (anterior != null) unawaited(anterior.cancel());
+    final canal = Nucleo.servidor;
+    if (canal == null || encerrada) return;
+    _eventosServidor = canal.eventos.listen((evento) {
+      if (encerrada || !identical(canal, Nucleo.servidor)) return;
+      if (evento['evento'] == 'recarregar' ||
+          evento['evento'] == 'tomador_alterado' ||
+          evento['evento'] == 'tomadores_alterados') {
+        clientesMudaram();
+      }
+    });
+    final p = prestador;
+    unawaited(canal.chamar<Object?>(
+      p.isEmpty ? 'parar' : 'acompanhar',
+      {if (p.isNotEmpty) 'prestador': p},
+    ).catchError((Object _) => null));
   }
 
   Usuario usuario;
@@ -210,6 +303,52 @@ class App {
   // ---- Cofre: sincronização automática (o cartão das Configurações lê e muda) --------- //
   /// Preferências de sincronização em uso (ambientes, automática, prestadores, intervalo).
   Map<String, dynamic> autoCfg = {};
+
+  /// Regras do Baiacu NFS-e Server (modo cliente): ambiente fixo e sincronização do Cofre.
+  Map<String, dynamic> regrasServidor = const {};
+
+  /// O servidor mantém ambiente, série e número iguais em todos os computadores.
+  bool get ambienteFixo => Nucleo.modoCliente && regrasServidor['ambiente_fixo'] == true;
+
+  /// Os computadores podem pedir a sincronização do Cofre (no modo normal, sempre).
+  bool get sincronizacaoManual =>
+      !Nucleo.modoCliente || regrasServidor['sincronizacao_manual'] != false;
+
+  static Future<Map<String, dynamic>> _lerRegrasServidor() async {
+    if (!Nucleo.modoCliente) return const {};
+    try {
+      return Map<String, dynamic>.from(await chamar<Map>('servidor.regras'));
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  /// Relê as regras do servidor (o administrador pode tê-las mudado com o Baiacu aberto).
+  Future<void> atualizarRegrasServidor() async {
+    if (!Nucleo.modoCliente) return;
+    final novas = await _lerRegrasServidor();
+    if (novas.isEmpty || encerrada) return;
+    final mudou = '$novas' != '$regrasServidor';
+    regrasServidor = novas;
+    if (mudou && prestador.isNotEmpty) {
+      final doServidor = ja<String>('cadastro.get_ambiente', {'prestador': prestador});
+      ambiente = ambienteDoCliente(prestador, doServidor);
+      atualizar();
+    }
+  }
+
+  /// No modo cliente, cada computador escolhe o próprio ambiente (guardado nesta instalação),
+  /// a não ser que o servidor o tenha fixado. `doServidor` é o gravado no prestador.
+  String ambienteDoCliente(String prest, String doServidor) {
+    if (!Nucleo.modoCliente || ambienteFixo) return doServidor;
+    try {
+      final local = Preferencias.lerJa('ambiente.$prest');
+      if (local == ambProducao || local == ambHomologacao) return local;
+    } catch (_) {
+      // Sem preferência legível: vale o do servidor.
+    }
+    return doServidor;
+  }
 
   /// Resultado da última rodada automática e quando é a próxima.
   final Map<String, dynamic> autoEstado = {
@@ -244,7 +383,11 @@ class App {
   /// Para a sincronização em curso do Cofre.
   VoidCallback? cofreCancelarSinc;
 
-  List paresCofre() => ja<List>('cofre.alvos', {'prestador_em_uso': prestador});
+  List paresCofre() => ja<List>('cofre.alvos', {
+    'prestador_em_uso': prestador,
+    // No modo cliente, o servidor usa o ambiente em que este computador está.
+    if (Nucleo.modoCliente) 'ambiente_em_uso': ambiente,
+  });
 
   /// O cadastro de clientes mudou: caches caem e as listas das telas são refeitas.
   final List<VoidCallback> aoInvalidarClientes = [];
@@ -301,6 +444,19 @@ class App {
 
   /// Redesenha a casca (topo, faixa do ambiente, trilho) e a tela à vista. As telas
   /// guardadas só anotam que mudaram: são redesenhadas quando voltam a ser a da vez.
+  /// O servidor recusou a emissão porque fixou o ambiente do prestador num ambiente diferente
+  /// do desta tela: ela passa a mostrar o ambiente gravado. Devolve true quando era esse o erro.
+  bool usarAmbienteDoServidor(Object erro, String prest) {
+    if (erro is! ErroNucleo || erro.tipo != 'AmbienteAlterado') return false;
+    final novo = erro.dados is Map ? (erro.dados as Map)['ambiente'] : null;
+    if (novo is String && prest == prestador && novo != ambiente) {
+      ambiente = novo;
+      registrar('Ambiente do prestador fixado pelo servidor: $novo.');
+      atualizar();
+    }
+    return true;
+  }
+
   void atualizar() {
     if (encerrada) return;
     tiqueCasca.value++;
@@ -339,40 +495,25 @@ class App {
   final List<Timer> _timers = [];
 
   void _iniciar() {
-    Permissoes.carregar(jaMapa('permissoes.carregar'));
-    HardwareKeyboard.instance.addHandler(_tecla);
+    final permissoes = jaMapa('permissoes.carregar');
     final cores = jaMapa('aparencia.carregar');
-    aparenciaAtual = Aparencia(
-      cores['fundo'] as String,
-      cores['cartoes'] as String,
-    );
     var lista = jaLista('cadastro.list_prestadores');
     final preferido = ja<String>('cadastro.ultimo_prestador', {
       'usuario_id': usuario.id,
     });
+    List<String>? ordemInicial;
     if (!usuario.master) {
       final existentes = {for (final p in lista) p['documento'] as String};
-      final permitidos = [
+      ordemInicial = [
         for (final d in ja<List>('usuarios.prestadores_permitidos', {
           'usuario': usuario.paraJson(),
         }))
           if (existentes.contains(d)) d as String,
       ];
-      prestador = ja<String>('cadastro.escolher_prestador_inicial', {
-        'disponiveis': permitidos,
-        'preferido': preferido,
-      });
-      semPrestador = permitidos.isEmpty;
-      lista = [
-        for (final p in lista)
-          if (permitidos.contains(p['documento'])) p,
-      ];
-    } else {
-      prestador = ja<String>('cadastro.escolher_prestador_inicial', {
-        'disponiveis': [for (final p in lista) p['documento']],
-        'preferido': preferido,
-      });
+      final permitidos = ordemInicial.toSet();
+      lista = lista.where((p) => permitidos.contains(p['documento'])).toList();
     }
+    _usarEntrada(permissoes, cores, lista, preferido, ordemInicial: ordemInicial);
     cert = prestador.isEmpty
         ? ''
         : ja<String>('cadastro.active_cert', {'prestador': prestador});
@@ -380,34 +521,44 @@ class App {
         ? ambProducao
         : ja<String>('cadastro.get_ambiente', {'prestador': prestador});
     _carregarPreferenciasDoPrestador();
-    // Não-master pode alternar entre os prestadores liberados; trava só se tiver 1.
+    carregarFoto();
+    HardwareKeyboard.instance.addHandler(_tecla);
+  }
+
+  void _usarEntrada(
+    Map<String, dynamic> permissoes,
+    Map<String, dynamic> cores,
+    List<Map<String, dynamic>> lista,
+    String preferido, {
+    List<String>? ordemInicial,
+  }) {
+    Permissoes.carregar(permissoes);
+    aparenciaAtual = Aparencia(cores['fundo'] as String, cores['cartoes'] as String);
+    prestador = ja<String>('cadastro.escolher_prestador_inicial', {
+      'disponiveis': ordemInicial ?? [for (final p in lista) p['documento']],
+      'preferido': preferido,
+    });
+    semPrestador = !usuario.master && lista.isEmpty;
     ddPrestadorTravado = lista.isEmpty || (!usuario.master && lista.length == 1);
     ddPrestador.opcoes = [
       for (final p in lista)
         Opcao(p['documento'] as String, p['display'] as String),
     ];
     ddPrestador.por(prestador);
-    // Sem prestador ativo (instalação nova, ou usuário sem prestador liberado) as outras telas
-    // não têm o que mostrar: o programa abre nas Configurações.
     if (prestador.isEmpty) navAtual = 3;
-    carregarFoto();
   }
 
   void _carregarPreferenciasDoPrestador() {
-    final escopo = {if (prestador.isNotEmpty) 'prestador': prestador};
     try {
-      pdfNativo = ja<String>('banco.get_meta', {
-        'chave': 'ui.pdf_nativo',
-        ...escopo,
-      }) != '0';
+      pdfNativo =
+          Preferencias.lerJa('ui.pdf_nativo', prestador: prestador) != '0';
     } catch (_) {
       pdfNativo = true;
     }
     try {
-      minimizarAoFechar = ja<String>('banco.get_meta', {
-        'chave': metaMinimizarAoFechar,
-        ...escopo,
-      }) == '1';
+      minimizarAoFechar =
+          Preferencias.lerJa(metaMinimizarAoFechar, prestador: prestador) ==
+          '1';
     } catch (_) {
       minimizarAoFechar = false;
     }
@@ -436,8 +587,16 @@ class App {
   void carregarFoto() {
     try {
       final b = ja<String?>('usuarios.get_foto', {'usuario_id': usuario.id});
-      foto = (b == null || b.isEmpty) ? null : base64Decode(b);
+      _usarFoto(b);
     } catch (_) {
+      foto = null;
+    }
+  }
+
+  void _usarFoto(String? fotoBase64) {
+    try {
+      foto = (fotoBase64 == null || fotoBase64.isEmpty) ? null : base64Decode(fotoBase64);
+    } on FormatException {
       foto = null;
     }
   }
@@ -672,6 +831,7 @@ class App {
     d.aberto = true;
     dialogos.add(d);
     tiqueDialogos.value++;
+    Trilha.agendar();
   }
 
   /// Fecha a janela do TOPO.
@@ -680,6 +840,7 @@ class App {
     final d = dialogos.removeLast();
     tiqueDialogos.value++;
     _aoFechou(d);
+    Trilha.agendar();
   }
 
   /// Fecha UMA janela específica, esteja ela no topo ou não.
@@ -687,6 +848,7 @@ class App {
     if (!dialogos.remove(d)) return;
     tiqueDialogos.value++;
     _aoFechou(d);
+    Trilha.agendar();
   }
 
   bool dialogoAberto(Dialogo? d) => d != null && dialogos.contains(d);
@@ -744,18 +906,21 @@ class App {
   }
 
   /// Título de janela com "X" no canto direito (Esc também fecha).
-  LinhaTitulo tituloComX(Object titulo) => LinhaTitulo([
-    titulo is Widget ? titulo : textoTitulo(titulo as String),
-    const Expanded(child: SizedBox()),
-    BotaoIcone(
-      Icons.close,
-      dica: 'Fechar (Esc)',
-      aoClicar: fecharDialogo,
-      largura: TamanhosDialogos.botaoFecharEsc.largura,
-      altura: TamanhosDialogos.botaoFecharEsc.altura,
-      idLayout: 'TamanhosDialogos.botaoFecharEsc',
-    ),
-  ]);
+  LinhaTitulo tituloComX(Object titulo, {bool desabilitado = false}) {
+    final cabecalho = titulo is Widget ? titulo : textoTitulo(titulo as String);
+    return LinhaTitulo([
+      Expanded(child: cabecalho),
+      BotaoIcone(
+        Icons.close,
+        dica: 'Fechar (Esc)',
+        aoClicar: fecharDialogo,
+        desabilitado: desabilitado,
+        largura: TamanhosDialogos.botaoFecharEsc.largura,
+        altura: TamanhosDialogos.botaoFecharEsc.altura,
+        idLayout: 'TamanhosDialogos.botaoFecharEsc',
+      ),
+    ]);
+  }
 
   /// Devolve o foco a um campo (depois do quadro em curso).
   void focar(FocusNode? foco) {
@@ -775,7 +940,10 @@ class App {
   final List<Aviso> avisos = [];
 
   void _redesenharAvisos() {
-    if (!encerrada) tiqueAvisos.value++;
+    if (encerrada) return;
+    tiqueAvisos.value++;
+    // Um aviso costuma acompanhar uma mudança na tela.
+    Trilha.agendar();
   }
 
   void expirarAviso(Aviso a) {
@@ -975,6 +1143,17 @@ class App {
     trabalhos++;
     pararTimers(encerrarRede: false);
     try {
+      // O que a tela mostrou até aqui vai para o log antes de a sessão acabar.
+      await Trilha.esvaziar().timeout(
+        const Duration(seconds: 1),
+        onTimeout: () {},
+      );
+      if (sairDoServidor case final sairRemoto?) {
+        await sairRemoto();
+        encerrar();
+        aoSair();
+        return;
+      }
       try {
         await _registrosPendentes.timeout(const Duration(seconds: 1));
         await chamar<Object?>('registro.registrar', {
@@ -1020,6 +1199,12 @@ class App {
       return;
     }
     _arrumado = true;
+    try {
+      await Trilha.esvaziar().timeout(
+        const Duration(seconds: 1),
+        onTimeout: () {},
+      );
+    } catch (_) {}
     try {
       await _registrosPendentes;
     } catch (_) {}
@@ -1090,6 +1275,8 @@ class App {
   void encerrar() {
     if (encerrada) return;
     encerrada = true;
+    final eventos = _eventosServidor;
+    if (eventos != null) unawaited(eventos.cancel());
     limparAutorizacoes();
     HardwareKeyboard.instance.removeHandler(_tecla);
     for (final t in List.of(_timers)) {
@@ -1118,6 +1305,17 @@ class App {
   ];
   static const navTrilho = {navDashboard: 0, 0: 1, 5: 2, 1: 3, 2: 4, 4: 5};
 
+  /// Nome de cada tela (índice de navegação) como aparece no log.
+  static const nomesTelas = [
+    'Emitir',
+    'Clientes',
+    'Consultar',
+    'Configurações',
+    'Cofre',
+    'Emitir em Lote',
+    'Dashboard',
+  ];
+
   void irPara(int indice) {
     final chave = modulosNavegacao[indice];
     if (!temPermissao(chave)) {
@@ -1127,6 +1325,7 @@ class App {
     final anterior = navAtual;
     if (anterior == 3 && indice != 3) retravarConfig?.call();
     navAtual = indice;
+    Trilha.tela = nomesTelas[indice];
     aoEntrar[indice]?.call();
     atualizar();
   }
@@ -1235,7 +1434,10 @@ class App {
         : ja<String>('cadastro.active_cert', {'prestador': prestador});
     ambiente = prestador.isEmpty
         ? ambProducao
-        : ja<String>('cadastro.get_ambiente', {'prestador': prestador});
+        : ambienteDoCliente(
+            prestador,
+            ja<String>('cadastro.get_ambiente', {'prestador': prestador}),
+          );
     lotesPendentes = 0;
     unawaited(atualizarLotesPendentes());
     // Zera TODO estado preso ao prestador anterior.

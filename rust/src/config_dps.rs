@@ -154,7 +154,8 @@ fn tributo_do_prestador(ctx: &Contexto, secoes: &[&str], opcao: &str) -> Res<Str
 // ------------------------------------------------------------------------------- //
 fn auto_ndps(ctx: &Contexto) -> Res<String> {
     match banco::get_contador(ctx.last_dps)? {
-        Some(v) => Ok((v + 1).to_string()),
+        Some(v) => v.checked_add(1).map(|n| n.to_string())
+            .ok_or_else(|| Erro::valor("O contador de DPS atingiu o limite.")),
         None => Err(Erro::nao_encontrado(format!(
             "Não foi possível resolver [dps] nDPS = {{auto}}: contador não encontrado: {}",
             caminhos::normalizar(&caminhos::absoluto(ctx.last_dps)).display()

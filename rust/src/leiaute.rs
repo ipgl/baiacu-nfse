@@ -9,11 +9,13 @@
 //! até lá saem exatamente como sempre.
 //!
 //! O cadastro guarda os campos nos caminhos do leiaute em vigor; `para_o_novo` os leva para onde
-//! o release 1 os quer: finNFSe sobe para <infDPS>; CST e cClassTrib sobem de <gIBSCBS>
-//! para <trib>. indDest e dest continuam em IBSCBS neste release.
+//! o XSD de homologação de 24/11/2026 os quer: finNFSe, indDest e dest sobem para <infDPS>
+//! (indDest é obrigatório ali, logo depois de <toma>); CST e cClassTrib sobem de <gIBSCBS> para
+//! <trib>; no comércio exterior, vServMoeda vira vFatura, a DI vira a DUIMP e o RE vira a DU-E.
 use std::str::FromStr;
 
 use rust_decimal::{Decimal, RoundingStrategy};
+use serde_json::{Value, json};
 
 use crate::erro::{Erro, Res};
 use crate::ini::Ini;
@@ -79,19 +81,122 @@ pub fn versao_do_futuro() -> Res<String> {
     Ok(v)
 }
 
-/// O release 1 de 20/10/2026 inclui 99.02 a 99.04; condomínio (99.05) ainda não.
+/// Liberados 99.02 a 99.04. O XSD de 24/11/2026 já traz o grupo de condomínios, mas a montagem
+/// do 99.05 ainda é a prévia da especificação provisória: segue sem transmissão.
 pub fn transmissao_liberada(ctribnac: &str, ambiente: &str) -> bool {
     !e_condominio(ctribnac) && aceito_pela_sefin(ambiente)
 }
 
-/// A SEFIN já aceita o leiaute novo neste ambiente ("1" produção, "2" homologação)?
+/// A SEFIN já aceita o leiaute novo neste ambiente ("1" produção, "2" homologação)? Vale o que a
+/// própria SEFIN mostrou (`lembrar_aceito`); sem isso, `[schemas] nt009_aceito_em`.
 pub fn aceito_pela_sefin(ambiente: &str) -> bool {
+    if let Some(novo) = aceito_observado(ambiente) {
+        return novo;
+    }
     match opcao("nt009_aceito_em").to_lowercase().as_str() {
         "ambos" => true,
         "homologacao" | "homologação" => ambiente.trim() == "2",
         "producao" | "produção" => ambiente.trim() == "1",
         _ => false,
     }
+}
+
+// --------------------------------------------------------------------------------------------- //
+// Virada de leiaute pela própria SEFIN
+// --------------------------------------------------------------------------------------------- //
+// Na virada (prevista para 07/12/2026 em produção), a SEFIN passa a recusar o leiaute anterior com
+// E1235 ("falha no esquema XML"), apontando o elemento que esperava. Essa recusa prova que a DPS
+// não foi processada e diz qual leiaute ela quer: o Baiacu grava isso no banco (é da instalação
+// inteira, inclusive dos computadores no modo cliente) e passa a montar as notas nele. Se a SEFIN
+// voltar atrás, a recusa ao contrário traz o leiaute anterior de volta.
+
+fn chave_observada(ambiente: &str) -> String {
+    format!("sefin_leiaute_aceito_{}", ambiente.trim())
+}
+
+/// O que a SEFIN mostrou aceitar neste ambiente: Some(true) = leiaute novo, Some(false) = o em
+/// vigor, None = nada observado (ou banco fechado).
+fn aceito_observado(ambiente: &str) -> Option<bool> {
+    let texto = crate::banco::get_meta(&chave_observada(ambiente)).ok()?;
+    let valor: Value = serde_json::from_str(&texto).ok()?;
+    match valor["leiaute"].as_str()? {
+        "novo" => Some(true),
+        "em_vigor" => Some(false),
+        _ => None,
+    }
+}
+
+/// Grava o leiaute que a SEFIN mostrou aceitar no ambiente.
+pub fn lembrar_aceito(ambiente: &str, novo: bool) -> Res<()> {
+    crate::banco::set_meta(
+        &chave_observada(ambiente),
+        &json!({
+            "leiaute": if novo { "novo" } else { "em_vigor" },
+            "desde": chrono::Local::now().to_rfc3339(),
+        })
+        .to_string(),
+    )
+}
+
+/// Os nomes entre aspas simples num trecho da mensagem do .NET (sem os namespaces).
+fn nomes_entre_aspas(trecho: &str) -> Vec<&str> {
+    trecho
+        .split('\'')
+        .skip(1)
+        .step_by(2)
+        .filter(|nome| !nome.contains(':') && !nome.contains('/') && !nome.is_empty())
+        .collect()
+}
+
+/// O elemento filho recusado em <infDPS> e os elementos que a SEFIN esperava no lugar dele, numa
+/// mensagem de E1235 (em inglês ou em português, como o .NET da SEFIN escreve).
+fn elementos_recusados(texto: &str) -> Option<(String, Vec<String>)> {
+    if !texto.contains("'infDPS'") {
+        return None;
+    }
+    let invalido = ["invalid child element '", "elemento filho inválido '"]
+        .iter()
+        .find_map(|marca| texto.split_once(marca))
+        .and_then(|(_, resto)| resto.split('\'').next())?
+        .to_string();
+    let esperados = [
+        "List of possible elements expected:",
+        "Lista de possíveis elementos esperados:",
+    ]
+    .iter()
+    .find_map(|marca| texto.split_once(marca))
+    .map(|(_, resto)| nomes_entre_aspas(resto).into_iter().map(str::to_string).collect())
+    .unwrap_or_default();
+    Some((invalido, esperados))
+}
+
+/// Numa recusa da SEFIN, o leiaute que ela está pedindo, quando a recusa é só a de leiaute: E1235
+/// em <infDPS> que espera `finNFSe`/`indDest` (quer o novo) ou que recusa esses campos (quer o em
+/// vigor). `novo_enviado`: a DPS recusada estava no leiaute novo. Outras recusas: None.
+pub fn leiaute_pedido_pela_sefin(novo_enviado: bool, corpo: &Value) -> Option<bool> {
+    let erros = corpo["erros"].as_array().or_else(|| corpo["Erros"].as_array())?;
+    for erro in erros {
+        let codigo = erro["Codigo"].as_str().or_else(|| erro["codigo"].as_str()).unwrap_or("");
+        if codigo != "E1235" {
+            continue;
+        }
+        let texto = ["Descricao", "Complemento", "descricao", "complemento"]
+            .iter()
+            .filter_map(|campo| erro[*campo].as_str())
+            .collect::<Vec<_>>()
+            .join(" ");
+        let Some((invalido, esperados)) = elementos_recusados(&texto) else {
+            continue;
+        };
+        let do_novo = |nome: &str| matches!(nome, "finNFSe" | "indDest");
+        if !novo_enviado && esperados.iter().any(|e| do_novo(e)) {
+            return Some(true);
+        }
+        if novo_enviado && (do_novo(&invalido) || invalido == "dest") {
+            return Some(false);
+        }
+    }
+    None
 }
 
 /// O que dizer quando a nota só existe no leiaute novo e a SEFIN ainda não o aceita no ambiente.
@@ -120,13 +225,18 @@ pub fn da_config(cfg: &Ini) -> Leiaute {
     }
 }
 
-/// Distingue produção, release 1 oficial e prévia da NT 009 completa pelos filhos de infDPS.
+/// Distingue o leiaute em vigor, o novo oficial e a prévia da NT 009 completa: a prévia é a do
+/// condomínio (99.05); o novo tem finNFSe em <infDPS>.
 pub fn do_xml(xml_bytes: &[u8]) -> Leiaute {
     xml::ler(xml_bytes)
         .ok()
         .and_then(|raiz| {
             raiz.achar("infDPS").map(|inf| {
-                if inf.achar("indDest").is_some() {
+                let codigo = inf
+                    .achar_caminho(&["serv", "cServ", "cTribNac"])
+                    .map(|c| c.texto_inicial())
+                    .unwrap_or_default();
+                if e_condominio(&codigo) {
                     Leiaute::Futuro
                 } else if inf.achar("finNFSe").is_some() {
                     Leiaute::Novo
@@ -165,7 +275,7 @@ pub fn para_o_futuro(cfg: &Ini) -> Ini {
     novo
 }
 
-/// Adaptação ao XSD oficial PRODREST de 20/10/2026, sem alterar o cadastro armazenado.
+/// Adaptação ao XSD oficial PRODREST de 24/11/2026, sem alterar o cadastro armazenado.
 pub fn para_o_novo(cfg: &Ini) -> Res<Ini> {
     let mut novo = Ini::novo();
     for secao in cfg.secoes() {
@@ -175,26 +285,52 @@ pub fn para_o_novo(cfg: &Ini) -> Res<Ini> {
         {
             // O leiaute antigo não informa necessariamente vTotDoc. Inventá-lo mudaria a base.
             return Err(Erro::valor(
-                "NT 009 release 1: recadastre os documentos de dedução/reembolso em valores.vAjusteBC.documentos.docAjusteBC, com vTotDoc e vAjusteAplic. Os valores antigos foram preservados.",
+                "NT 009: recadastre os documentos de dedução/reembolso em valores.vAjusteBC.documentos.docAjusteBC, com vTotDoc e vAjusteAplic. Os valores antigos foram preservados.",
             ));
         }
+        // O destinatário (e o endereço dele) sai de <IBSCBS> e vai para <infDPS>.
+        let destino = match secao.strip_prefix("IBSCBS.dest") {
+            Some(resto) if resto.is_empty() || resto.starts_with('.') => format!("dest{resto}"),
+            _ => secao.to_string(),
+        };
         for (opcao, valor) in cfg.itens(secao) {
             let (onde, nome) = match (secao, opcao) {
-                ("IBSCBS", "finNFSe") => ("dps", opcao),
+                ("IBSCBS", "finNFSe" | "indDest") => ("dps", opcao),
                 ("IBSCBS.valores.trib.gIBSCBS", "CST" | "cClassTrib") => {
                     ("IBSCBS.valores.trib", opcao)
                 }
                 ("valores.vDedRed", "pDR") => ("valores.vAjusteBC", "pAjusteBCISSQN"),
                 ("valores.vDedRed", "vDR") => ("valores.vAjusteBC", "vAjusteBCISSQN"),
-                _ => (secao, opcao),
+                ("serv.comExt", "vServMoeda") => ("serv.comExt", "vFatura"),
+                ("serv.comExt", "nDI") => ("serv.comExt", conferir_documento(valor, "nDUIMP")?),
+                ("serv.comExt", "nRE") => ("serv.comExt", conferir_documento(valor, "nDUE")?),
+                _ => (destino.as_str(), opcao),
             };
             novo.por(onde, nome, valor);
         }
     }
-    if novo.val("dps", "finNFSe", "").is_empty() {
-        novo.por("dps", "finNFSe", "0");
+    // Obrigatórios em <infDPS>, com ou sem o grupo IBS/CBS.
+    for (opcao, padrao) in [("finNFSe", "0"), ("indDest", "0")] {
+        if novo.val("dps", opcao, "").trim().is_empty() {
+            novo.por("dps", opcao, padrao);
+        }
     }
     Ok(novo)
+}
+
+/// No XSD de 24/11/2026, o número da DI deu lugar ao da DUIMP (15 caracteres) e o do RE ao da
+/// DU-E (14). Um número antigo, de outro tamanho, não vale no campo novo.
+fn conferir_documento(valor: &str, campo: &'static str) -> Res<&'static str> {
+    let (tamanho, nome) = match campo {
+        "nDUIMP" => (15, "da Declaração Única de Importação (DUIMP)"),
+        _ => (14, "da Declaração Única de Exportação (DU-E)"),
+    };
+    if !valor.trim().is_empty() && valor.trim().chars().count() != tamanho {
+        return Err(Erro::valor(format!(
+            "Comércio exterior: a SEFIN agora pede o número {nome}, com {tamanho} caracteres, no lugar da DI ou do RE. Corrija o número no cadastro do serviço."
+        )));
+    }
+    Ok(campo)
 }
 
 fn decimal(v: &str) -> Option<Decimal> {

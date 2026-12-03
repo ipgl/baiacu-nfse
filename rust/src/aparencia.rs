@@ -6,10 +6,10 @@
 //!
 //! As cores são sempre CLARAS e pouco saturadas: o texto do sistema é escuro e não acompanha a
 //! personalização. Ficam em `meta` (chave ui.aparencia) dentro do banco — valem para a
-//! instalação inteira e viajam junto no backup.
+//! instalação inteira e viajam junto no backup. No modo cliente, valem só para o computador
+//! do cliente (ver `preferencias_locais`).
 use serde_json::{Value, json};
 
-use crate::banco;
 use crate::erro::{Erro, Res};
 
 /// O tema índigo "de fábrica" usa fundo #FBF8FF e cartões #F5F2FA; o padrão daqui é o mesmo
@@ -187,7 +187,7 @@ pub fn superficies(fundo: &str, cartoes: &str) -> Res<Value> {
 pub fn carregar() -> (String, String) {
     let padrao = (PADRAO.0.to_string(), PADRAO.1.to_string());
     let ler = || -> Res<(String, String)> {
-        let texto = banco::get_meta(CHAVE)?;
+        let texto = crate::preferencias_locais::meta(CHAVE)?;
         let salvo: Value = serde_json::from_str(if texto.is_empty() { "{}" } else { &texto })?;
         let de = |nome: &str, padrao: &str| -> Res<String> {
             match salvo
@@ -209,7 +209,7 @@ pub fn carregar() -> (String, String) {
 
 pub fn salvar(fundo: &str, cartoes: &str) -> Res<(String, String)> {
     let cores = (validar(fundo)?, validar(cartoes)?);
-    banco::set_meta(
+    crate::preferencias_locais::definir_meta(
         CHAVE,
         &crate::jsonpy::dumps(
             &json!({ "fundo": cores.0, "cartoes": cores.1 }),

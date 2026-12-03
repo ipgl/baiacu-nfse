@@ -338,14 +338,39 @@ impl Envio<'_> {
                 "Esta tentativa não tem a DPS assinada. Confira o envio no portal da NFS-e.",
             )
         })?;
-        emissao::list_pendentes_na(self.prestador, "lote")?
-            .into_iter()
-            .find(|p| p.id == id)
-            .ok_or_else(|| {
-                Erro::valor(
-                    "Não foi possível localizar a DPS deste envio. Confira a nota em Consultar.",
-                )
-            })
+        let meta: Option<String> = banco::conn()?.query_row(
+            "SELECT meta FROM pendente WHERE prestador=?1 AND id=?2 AND situacao='lote'",
+            params![self.prestador, id],
+            |r| r.get(0),
+        ).optional()?;
+        let p = meta
+            .map(|meta| serde_json::from_str::<emissao::PendenteInfo>(&meta))
+            .transpose()?
+            .filter(|p| p.id == id && p.tp_amb == self.ambiente && p.tomador == self.linha.tomador)
+            .ok_or_else(|| Erro::valor(
+                "Não foi possível localizar a DPS assinada desta linha. Confira a nota antes de concluir.",
+            ))?;
+        Ok(p)
+    }
+
+    // Somente consulta a SEFIN. Um retorno inconclusivo conserva a DPS na fila do lote.
+    fn conferir_remocao(&self, estado: &str, resultado: &Value) -> Res<(bool, Option<emissao::PendenteInfo>)> {
+        if !matches!(estado, "fila" | "conferir" | "enviando") {
+            return Ok((true, None));
+        }
+        let p = self.pendente(resultado)?;
+        // Nenhuma tentativa desta DPS chegou à SEFIN: não há o que conferir lá.
+        if p.nunca_chegou && p.chave.trim().is_empty() {
+            return Ok((true, Some(p)));
+        }
+        match emissao::entregar_pendente_do_lote(self.prestador, &p, true) {
+            Ok(_) => Ok((false, None)),
+            Err(e) if e.tipo == "DpsNaoLocalizada" => Ok((true, Some(p))),
+            Err(mut e) => {
+                e.msg = format!("DPS nº {}. Não foi possível confirmar a situação na SEFIN. {}", p.n_dps, e.msg);
+                Err(e)
+            }
+        }
     }
 
     fn arquivar_dps(&self, con: &rusqlite::Connection, id: &str) -> Res<()> {
@@ -357,7 +382,7 @@ impl Envio<'_> {
         Ok(())
     }
 
-    fn preparar(&self, anterior: &Value) -> Res<emissao::PendenteInfo> {
+    fn preparar(&self) -> Res<emissao::PendenteInfo> {
         let linha = self.linha;
         if !cadastro::tomador_cadastrado(self.prestador, &linha.tomador)? {
             return Err(Erro::valor(
@@ -365,19 +390,7 @@ impl Envio<'_> {
             ));
         }
         let cert = cadastro::cert_da_emissao(self.prestador, &linha.form)?;
-        let mut forcados = extras(linha);
-        let identidade = anterior["id_dps"].as_str().filter(|id| !id.is_empty());
-        if identidade.is_some() {
-            for (campo, chave) in [("nDPS", "n_dps"), ("serie", "serie")] {
-                let valor = anterior[chave]
-                    .as_str()
-                    .filter(|s| !s.is_empty())
-                    .ok_or_else(|| {
-                        Erro::valor("O registro não contém a numeração original da DPS.")
-                    })?;
-                crate::config_dps::forcar(&mut forcados, "dps", campo, valor);
-            }
-        }
+        let forcados = extras(linha);
         let resultado = emissao::emitir_com_preparo(
             self.prestador,
             &linha.tomador,
@@ -387,12 +400,7 @@ impl Envio<'_> {
             &forcados,
             Some(&linha.form),
             Some(&|dps| {
-                if identidade.is_some_and(|id| id != dps.id_dps) {
-                    return Err(Erro::valor(
-                        "A identidade da DPS mudou. Confira a numeração e o cadastro do prestador.",
-                    ));
-                }
-                let (p, xml) = emissao::preparar_pendente(
+                let (mut p, xml) = emissao::preparar_pendente(
                     self.prestador,
                     &linha.tomador,
                     &linha.servico,
@@ -401,35 +409,20 @@ impl Envio<'_> {
                     &dps,
                     &Value::Null,
                 )?;
+                p.reservada = true;
+                // Reservada e ainda não enviada: o envio marca o contrário antes do POST.
+                p.nunca_chegou = true;
                 let meta = serde_json::to_value(&p)?;
                 let contador = cadastro::ensure_last_dps(self.prestador, self.ambiente)?;
-                let n: i64 = p
-                    .n_dps
-                    .parse()
-                    .map_err(|_| Erro::valor("Número da DPS inválido."))?;
                 let mut con = banco::conn()?;
                 let tx = con.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 // O XML e o número são reservados juntos antes de qualquer POST.
-                tx.execute(
-                    "INSERT INTO pendente VALUES(?1,?2,'lote',?3,?4,?5)",
-                    params![
-                        self.prestador,
-                        p.id,
-                        meta.to_string(),
-                        xml,
-                        dps.shadow_config
-                    ],
-                )?;
-                tx.execute(
-                    "INSERT INTO contador(arquivo,valor) VALUES (?1,?2)
-                     ON CONFLICT(arquivo) DO UPDATE SET valor=excluded.valor
-                     WHERE CAST(contador.valor AS INTEGER) < CAST(excluded.valor AS INTEGER)",
-                    params![crate::caminhos::chave_logica(&contador), n.to_string()],
-                )?;
+                emissao::reservar_dps_em(&tx, self.prestador, &p, "lote", &xml, &dps.shadow_config, &contador)?;
                 self.guardar(&tx, "fila", &json!({"fila":meta}))?;
                 tx.commit()?;
                 Ok(meta)
             }),
+            None,
         )?;
         Ok(serde_json::from_value(resultado)?)
     }
@@ -453,7 +446,7 @@ impl Envio<'_> {
                 }
                 self.guardar(&tx, "preparando", documento)?;
                 tx.commit()?;
-                match self.preparar(&documento["fila"]) {
+                match self.preparar() {
                     Ok(p) => p,
                     Err(e) => {
                         self.guardar(
@@ -468,12 +461,17 @@ impl Envio<'_> {
         };
         let resultado = emissao::entregar_pendente_do_lote(self.prestador, &p, false);
         if let Err(e) = &resultado {
+            // A SEFIN recusou sem processar e nenhuma tentativa anterior chegou: o número volta.
+            let nao_processada = e.dado("dps_nao_processada") == &Value::Bool(true) && p.chave.is_empty();
             let rejeitada = e.tipo == "EmissionRejected"
                 && !emissao::codigos_erro(e.dado("body")).is_empty()
                 && p.chave.is_empty();
             let mut con = banco::conn()?;
             let tx = con.transaction_with_behavior(TransactionBehavior::Immediate)?;
-            if rejeitada {
+            if nao_processada {
+                emissao::liberar_numero_de_lote(&tx, self.prestador, &p)?;
+                self.guardar(&tx, "falhou", &json!({"erro":e.msg,"tipo":e.tipo,"fila":p}))?;
+            } else if rejeitada {
                 self.arquivar_dps(&tx, &p.id)?;
                 self.guardar(&tx, "falhou", &json!({"erro":e.msg,"tipo":e.tipo,"fila":p}))?;
             } else {
@@ -525,25 +523,50 @@ fn encontrar_linha<'a>(lote: &'a Lote, id: &str) -> Res<&'a Linha> {
 fn historico(prestador: &str, id: &str) -> Res<Vec<Value>> {
     let con = banco::conn()?;
     let mut historico = historico_em(&con, prestador, id)?;
-    let mut leitor = None;
+    // A situação de cada nota emitida vem do Cofre (cancelada, substituída, data de emissão),
+    // numa leitura só. O Cofre é complementar: sem ele, o registro continua aparecendo.
+    let chaves: Vec<String> = historico
+        .iter()
+        .filter(|linha| linha["estado"] == "emitida")
+        .filter_map(|linha| chave_nfse_resultado(&linha["resultado"]).map(str::to_owned))
+        .collect();
+    let referencias: Vec<&str> = chaves.iter().map(String::as_str).collect();
+    let notas = crate::cofre::notas_por_chaves(prestador, &referencias).unwrap_or_default();
     for linha in &mut historico {
         if linha["estado"] != "emitida" {
             continue;
         }
         let resultado = &linha["resultado"];
-        if let Some(numero) = numero_nfse_resultado(resultado) {
-            linha["nNFSe"] = json!(numero);
-        } else if let Some(chave) = chave_nfse_resultado(resultado) {
-            // Registros antigos podem ter guardado só a chave. O Cofre é uma leitura complementar.
-            if let Ok(leitor) = leitor.get_or_insert_with(crate::cofre::LeitorXml::novo)
-                && let Ok(Some(nota)) = leitor.nota(prestador, chave)
-                && nota.papel == crate::cofre::PAPEL_EMITIDA
-                && linha["ambiente"] == nota.amb
-                && !nota.nNFSe.is_empty()
-            {
-                linha["nNFSe"] = json!(nota.nNFSe);
+        let numero = numero_nfse_resultado(resultado).map(str::to_owned);
+        let chave = chave_nfse_resultado(resultado).map(str::to_owned);
+        let mut emissao_em = resultado["official_nfse"]["dhProc"].as_str().map(str::to_owned);
+        if let Some(chave) = &chave {
+            linha["chave"] = json!(chave);
+            if let Some(nota) = notas.get(chave).filter(|nota| {
+                nota.papel == crate::cofre::PAPEL_EMITIDA && linha["ambiente"] == nota.amb
+            }) {
+                // Registros antigos podem ter guardado só a chave.
+                if numero.is_none() && !nota.nNFSe.is_empty() {
+                    linha["nNFSe"] = json!(nota.nNFSe);
+                }
+                linha["cancelada"] = json!(nota.cancelada);
+                linha["substituida"] = json!(!nota.subst_por.trim().is_empty());
+                if !nota.dhProc.trim().is_empty() {
+                    emissao_em = Some(nota.dhProc.clone());
+                }
             }
         }
+        if let Some(numero) = numero {
+            linha["nNFSe"] = json!(numero);
+        }
+        // O prazo do cancelamento direto conta da emissão; sem a data, vale a competência.
+        let data = emissao_em
+            .as_deref()
+            .and_then(crate::texto::parse_iso_date)
+            .or_else(|| linha["competencia"].as_str().and_then(crate::texto::parse_iso_date));
+        let (pode, limite) = emissao::cancelamento_status(data);
+        linha["pode_cancelar"] = json!(pode);
+        linha["limite_cancelamento"] = json!(limite.map(|d| d.format("%Y-%m-%d").to_string()));
     }
     Ok(historico)
 }
@@ -776,6 +799,26 @@ fn iniciar_execucao(
             "Este lote já teve uma transmissão iniciada no intervalo configurado.",
         ));
     }
+    let tomadores: std::collections::BTreeSet<_> = lote.linhas.iter()
+        .map(|linha| crate::texto::only_doc(&linha.tomador)).collect();
+    let mut ocupados = Vec::new();
+    for tomador in &tomadores {
+        let cadastro = cadastro::config_tomador_file(prestador, tomador);
+        if banco::revisao_tomador(&tx, &cadastro)?.is_none() {
+            return Err(Erro::valor(format!("O tomador {} não está mais cadastrado.", crate::texto::format_documento(tomador))));
+        }
+        if emissao::tomador_em_emissao(&tx, prestador, tomador)? {
+            ocupados.push(crate::texto::format_documento(tomador));
+        }
+    }
+    if !ocupados.is_empty() {
+        return Err(Erro::novo("TomadorEmEmissao", format!(
+            "O lote não começou. Tomadores com emissão em andamento: {}.", ocupados.join(", "),
+        )));
+    }
+    for tomador in tomadores {
+        tx.execute("INSERT INTO lote_reserva VALUES(?1,?2,?3)", params![prestador, tomador, lote.id])?;
+    }
     tx.execute(
         "INSERT INTO lote VALUES(?1,?2,?3,?4)",
         params![
@@ -872,7 +915,11 @@ fn execucoes(prestador: &str) -> Res<Value> {
                  JOIN json_each(l.documento, '$.linhas') linha
                    ON linha.value ->> 'id'=n.linha AND linha.value ->> 'competencia'=n.competencia
                  WHERE n.prestador=e.prestador AND n.lote=e.id AND n.ambiente=e.ambiente
-                   AND n.estado IN ('emitida','removida'))
+                   AND n.estado IN ('emitida','removida')),
+                f.id IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM lote_envio n
+                    WHERE n.prestador=e.prestador AND n.lote=e.id AND n.ambiente=e.ambiente
+                      AND n.estado IN ('fila','enviando','conferir'))
          FROM lote_execucao e JOIN lote l ON l.prestador=e.prestador AND l.id=e.id
          LEFT JOIN lote_execucao_fim f ON f.prestador=e.prestador AND f.id=e.id
          WHERE e.prestador=?1 ORDER BY e.criado DESC",
@@ -885,11 +932,12 @@ fn execucoes(prestador: &str) -> Res<Value> {
             r.get::<_, String>(3)?,
             r.get::<_, bool>(4)?,
             r.get::<_, i64>(5)?,
+            r.get::<_, bool>(6)?,
         ))
     })?;
     let mut saida = Vec::new();
     for dado in dados {
-        let (id, criado, ambiente, doc, finalizada, tratados) = dado?;
+        let (id, criado, ambiente, doc, finalizada, tratados, pendencias_encerradas) = dado?;
         let lote: Lote = serde_json::from_str(&doc)?;
         let restantes = lote
             .linhas
@@ -899,9 +947,31 @@ fn execucoes(prestador: &str) -> Res<Value> {
             "id":id,"nome":lote.nome,"criado":criado,"ambiente":ambiente,
             "pendentes":if finalizada {0} else {restantes},
             "concluida": finalizada || restantes == 0,
+            "pendencias_encerradas":pendencias_encerradas,
         }));
     }
     Ok(json!(saida))
+}
+
+// A execução já aparece como concluída quando todas as linhas foram emitidas ou removidas.
+// A reserva deve terminar no mesmo commit que conclui a última linha.
+pub(crate) fn liberar_execucoes_concluidas(con: &rusqlite::Connection, prestador: &str) -> Res<()> {
+    con.execute(
+        "DELETE FROM lote_reserva WHERE prestador=?1 AND lote IN (
+            SELECT l.id FROM lote l JOIN lote_execucao e ON e.prestador=l.prestador AND e.id=l.id
+            WHERE l.prestador=?1 AND l.id IN (SELECT lote FROM lote_reserva WHERE prestador=?1)
+            AND NOT EXISTS (
+                SELECT 1 FROM json_each(l.documento, '$.linhas') linha WHERE NOT EXISTS (
+                    SELECT 1 FROM lote_envio n
+                    WHERE n.prestador=l.prestador AND n.lote=l.id AND n.ambiente=e.ambiente
+                    AND n.linha=linha.value ->> 'id' AND n.competencia=linha.value ->> 'competencia'
+                    AND n.estado IN ('emitida','removida')
+                )
+            )
+        )",
+        [prestador],
+    )?;
+    Ok(())
 }
 
 fn alterar_linha(prestador: &str, a: &Value, editar: bool) -> Res<Value> {
@@ -946,33 +1016,20 @@ fn alterar_linha(prestador: &str, a: &Value, editar: bool) -> Res<Value> {
     } else {
         None
     };
-    let pendente = if estado == "fila" {
-        let p = envio.pendente(&resultado)?;
-        if !p.chave.is_empty() {
+    let (remover, pendente) = envio.conferir_remocao(&estado, &resultado)?;
+    if !remover {
+        if editar {
             return Err(Erro::valor(
-                "A NFS-e já foi autorizada. Use Tentar retransmitir para baixar o XML.",
+                "A DPS já tinha gerado uma NFS-e e o registro foi atualizado.",
             ));
         }
-        if editar {
-            ambiente_valido(prestador, ambiente)?;
-            match emissao::entregar_pendente_do_lote(prestador, &p, true) {
-                Ok(_) => {
-                    return Err(Erro::valor(
-                        "A DPS já tinha gerado uma NFS-e e o registro foi atualizado.",
-                    ));
-                }
-                Err(e) if e.tipo == "DpsNaoLocalizada" => {}
-                Err(e) => return Err(e),
-            }
-        }
-        Some(p)
-    } else {
-        None
-    };
+        return Ok(Value::Null);
+    }
     let mut con = banco::conn()?;
     let tx = con.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    // A SEFIN confirmou que não tem a DPS (E2404): ao editar ou remover a linha, o número volta.
     if let Some(p) = pendente {
-        envio.arquivar_dps(&tx, &p.id)?;
+        emissao::liberar_numero_de_lote(&tx, prestador, &p)?;
     }
     let foi_editada = novo_form.is_some();
     if foi_editada {
@@ -980,6 +1037,7 @@ fn alterar_linha(prestador: &str, a: &Value, editar: bool) -> Res<Value> {
         envio.guardar(&tx, "falhou", &json!({"fila":resultado["fila"]}))?;
     } else {
         envio.guardar(&tx, "removida", &resultado)?;
+        liberar_execucoes_concluidas(&tx, prestador)?;
     }
     if let Some(form) = novo_form {
         let linha = lote
@@ -1011,10 +1069,35 @@ fn finalizar(prestador: &str, a: &Value) -> Res<Value> {
     let id = crate::despacho::texto(a, "id")?;
     let ambiente = crate::despacho::texto(a, "ambiente")?;
     conferir_ambiente_execucao(prestador, id, ambiente)?;
-    banco::conn()?.execute(
+    let lote = obter(prestador, id)?;
+    let mut removidas = Vec::new();
+    // A mesma trava da transmissão cobre a conferência e o commit. Ao conferir,
+    // uma NFS-e encontrada pode ser recuperada e registrada mesmo se outra DPS falhar.
+    for linha in &lote.linhas {
+        let envio = Envio { prestador, id, ambiente, linha };
+        let (estado, resultado) = envio.atual()?;
+        if matches!(estado.as_str(), "emitida" | "removida") {
+            continue;
+        }
+        let (remover, pendente) = envio.conferir_remocao(&estado, &resultado)?;
+        if remover {
+            removidas.push((envio, resultado, pendente));
+        }
+    }
+    let mut con = banco::conn()?;
+    let tx = con.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for (envio, resultado, pendente) in removidas {
+        if let Some(p) = pendente {
+            emissao::liberar_numero_de_lote(&tx, prestador, &p)?;
+        }
+        envio.guardar(&tx, "removida", &resultado)?;
+    }
+    tx.execute(
         "INSERT OR IGNORE INTO lote_execucao_fim VALUES (?1,?2,?3)",
         params![prestador, id, Local::now().to_rfc3339()],
     )?;
+    tx.execute("DELETE FROM lote_reserva WHERE prestador=?1 AND lote=?2", params![prestador, id])?;
+    tx.commit()?;
     Ok(Value::Null)
 }
 

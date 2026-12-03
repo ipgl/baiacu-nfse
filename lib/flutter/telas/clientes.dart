@@ -2,6 +2,8 @@
 /// memória e mostrada 25/50/100 por página; o cadastro abre em janela (cliente_form.dart).
 library;
 
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 
 import '../app/app.dart';
@@ -44,15 +46,13 @@ class ClientesState extends State<TelaClientes>
   Map<String, TextoDeBusca> _buscaDe = {};
   Map<String, (String, String)> _contatos = {};
   Map<String, (String, String)> _ultimas = {};
-  void _carregarUltimas() {
-    if (!app.temPermissao('clientes.consultar')) return;
-    _ultimas = {
-      for (final item in ja<List>('cadastro.ultimas_nfse_clientes', {
-        'prestador': app.prestador,
-      }))
-        (item as List)[0] as String: (item[1] as String, item[2] as String),
-    };
-  }
+  int _revisaoDados = 0;
+  bool _cargaAgendada = false;
+
+  Map<String, (String, String)> _porDocumento(List dados) => {
+    for (final item in dados)
+      (item as List)[0] as String: (item[1] as String, item[2] as String),
+  };
 
   // Ordenação PADRÃO: por nome, A→Z.
   (int, bool)? _ordem = (1, true);
@@ -71,14 +71,7 @@ class ClientesState extends State<TelaClientes>
   @override
   void initState() {
     super.initState();
-    app.aoEntrar[1] = () {
-      if (_cache == null) {
-        recarregar();
-      } else {
-        _carregarUltimas();
-        _redesenhar();
-      }
-    };
+    app.aoEntrar[1] = recarregar;
     app.aoTrocarPrestador.add(_aoTrocarPrestador);
     app.aoInvalidarClientes.add(_invalidar);
     app.aoMudarGrupos.add(_aoMudarGrupos);
@@ -89,23 +82,32 @@ class ClientesState extends State<TelaClientes>
 
   void _redesenhar() => redesenhar();
 
-  void _invalidar() => _cache = null;
+  void _invalidar() {
+    _revisaoDados++;
+    _cache = null;
+  }
 
   void _aoMudarGrupos() {
     gruposSel = null;
-    _cache = null; // nomes/associações de grupo mudaram
+    _invalidar();
+    if (app.navAtual == indiceDaTela) recarregar();
   }
 
   void _aoTrocarPrestador() {
     gruposSel = null;
     _busca.text = '';
-    _cache = null; // recarrega os clientes do novo prestador
+    _invalidar();
+    _visiveis = [];
     _pagina = 0;
   }
 
   @override
   void dispose() {
     _aoVivo.cancelar();
+    _busca.dispose();
+    _irPara.dispose();
+    _ddGrupo.dispose();
+    app.aoEntrar.remove(indiceDaTela);
     app.semAtualizar(_redesenhar);
     app.aoTrocarPrestador.remove(_aoTrocarPrestador);
     app.aoInvalidarClientes.remove(_invalidar);
@@ -117,11 +119,7 @@ class ClientesState extends State<TelaClientes>
 
   // ---- cache + filtro/ordenação em memória + paginação --------------------------------- //
   void _refazerGrupos() {
-    final p = app.prestador;
-    final grupos = p.isEmpty
-        ? <String>[]
-        : ja<List>('cadastro.list_grupos', {'prestador': p}).cast<String>();
-    final todas = [...grupos, semGrupo];
+    final todas = [..._gruposCache, semGrupo];
     var sel = gruposSel;
     if (sel != null) {
       sel = sel.intersection(
@@ -140,43 +138,65 @@ class ClientesState extends State<TelaClientes>
     _ddGrupo.avisar();
   }
 
-  /// Lê a lista de clientes UMA vez e guarda em memória.
-  void _carregarCache() {
+  Future<void> _carregarDaBase() async {
     final p = app.prestador;
+    final revisao = ++_revisaoDados;
+    bool atual() =>
+        mounted && app.viva && p == app.prestador && revisao == _revisaoDados;
     if (p.isEmpty) {
       _cache = [];
       _gruposCache = {};
       _buscaDe = {};
+      _contatos = {};
+      _ultimas = {};
+      _refazerGrupos();
+      _reaplicar();
       return;
     }
-    _gruposCache = ja<List>('cadastro.list_grupos', {
-      'prestador': p,
-    }).cast<String>().toSet();
-    final gmap = {
-      for (final (d, g) in jaPares('cadastro.tomadores_grupos', {
-        'prestador': p,
-      }))
-        d: g,
-    };
-    _contatos = {
-      for (final item in ja<List>('cadastro.contatos_tomadores', {
-        'prestador': p,
-      }))
-        (item as List)[0] as String: (item[1] as String, item[2] as String),
-    };
-    _carregarUltimas();
-    _cache = [
-      for (final t in jaLista('cadastro.list_tomadores', {'prestador': p}))
-        (
-          t['documento'] as String,
-          (t['xNome'] as String?) ?? '',
-          gmap[soDoc(t['documento'] as String)] ?? '',
-        ),
-    ];
-    // A pesquisa acha pelo nome ou pelo documento, com ou sem pontuação.
-    _buscaDe = {
-      for (final (doc, nome, _) in _cache!) doc: TextoDeBusca('$nome $doc'),
-    };
+    final escopo = {'prestador': p};
+    try {
+      if (_cache != null) {
+        final ultimas = await chamar<List>(
+          'cadastro.ultimas_nfse_clientes',
+          escopo,
+        );
+        if (!atual()) return;
+        _ultimas = _porDocumento(ultimas);
+      } else {
+        final dados = await (
+          chamar<List>('cadastro.list_grupos', escopo),
+          chamar<List>('cadastro.tomadores_grupos', escopo),
+          chamar<List>('cadastro.contatos_tomadores', escopo),
+          chamar<List>('cadastro.ultimas_nfse_clientes', escopo),
+          chamar<List>('cadastro.list_tomadores', escopo),
+        ).wait;
+        if (!atual()) return;
+        _gruposCache = dados.$1.cast<String>().toSet();
+        final grupos = {
+          for (final item in dados.$2) (item as List)[0]: item[1],
+        };
+        _contatos = _porDocumento(dados.$3);
+        _ultimas = _porDocumento(dados.$4);
+        _cache = [
+          for (final t in dados.$5.cast<Map<String, dynamic>>())
+            (
+              t['documento'] as String,
+              t['xNome'] as String? ?? '',
+              (grupos[soDoc(t['documento'] as String)] as String?) ?? '',
+            ),
+        ];
+        _buscaDe = {
+          for (final (doc, nome, _) in _cache!) doc: TextoDeBusca('$nome $doc'),
+        };
+        _refazerGrupos();
+      }
+      _visiveis = _calcularVisiveis();
+      _redesenhar();
+    } catch (erro) {
+      if (atual() && app.navAtual == indiceDaTela) {
+        app.toast('Não foi possível carregar os clientes. $erro', erro: true);
+      }
+    }
   }
 
   List<(String, String, String)> _calcularVisiveis() {
@@ -211,18 +231,20 @@ class ClientesState extends State<TelaClientes>
 
   /// Recalcula a lista visível (filtro/ordem) e volta à 1ª página.
   void _reaplicar() {
-    if (_cache == null) _carregarCache();
     _pagina = 0;
     _visiveis = _calcularVisiveis();
     _redesenhar();
   }
 
   void recarregar() {
-    if (!app.temPermissao('clientes.consultar')) return;
-    _refazerGrupos();
-    if (_cache == null) _carregarCache();
-    _visiveis = _calcularVisiveis();
-    _redesenhar();
+    if (_cargaAgendada || !app.temPermissao('clientes.consultar')) return;
+    _cargaAgendada = true;
+    scheduleMicrotask(() {
+      _cargaAgendada = false;
+      if (mounted && app.viva && app.navAtual == indiceDaTela) {
+        unawaited(_carregarDaBase());
+      }
+    });
   }
 
   int get _paginas {

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/imagens/capa.svg" alt="Baiacu NFS-e: nota fiscal de serviço em poucos cliques" width="100%">
+  <img src="assets/images/documentacao/capa.svg" alt="Baiacu NFS-e: nota fiscal de serviço em poucos cliques" width="100%">
 </p>
 
 <p align="center">
@@ -9,7 +9,7 @@
 </p>
 
 <p align="center">
-  <img src="docs/imagens/baiacu-nfse-demo-completo.gif" alt="Demonstração do Baiacu NFS-e: entrada, emissão, dashboard, cofre de notas, PDF e e-mail" width="100%">
+  <img src="assets/images/documentacao/baiacu-nfse-demo-completo.gif" alt="Demonstração do Baiacu NFS-e: entrada, emissão, dashboard, cofre de notas, PDF e e-mail" width="100%">
 </p>
 
 <p align="center">
@@ -32,7 +32,7 @@ O programa já sabe quem é o cliente, qual serviço você presta para ele e com
 ## 🚀 Como funciona
 
 <p align="center">
-  <img src="docs/imagens/como-funciona.svg" alt="1. Cadastre uma vez. 2. Emita em segundos. 3. O cliente recebe na hora." width="100%">
+  <img src="assets/images/documentacao/como-funciona.svg" alt="1. Cadastre uma vez. 2. Emita em segundos. 3. O cliente recebe na hora." width="100%">
 </p>
 
 ---
@@ -40,7 +40,7 @@ O programa já sabe quem é o cliente, qual serviço você presta para ele e com
 ## ✨ Tudo o que ele faz
 
 <p align="center">
-  <img src="docs/imagens/recursos.svg" alt="Recursos do Baiacu NFS-e" width="100%">
+  <img src="assets/images/documentacao/recursos.svg" alt="Recursos do Baiacu NFS-e" width="100%">
 </p>
 
 ### 📈 Dashboard de análise
@@ -50,7 +50,7 @@ O programa já sabe quem é o cliente, qual serviço você presta para ele e com
 - Passe o mouse para consultar um ponto e use a roda ou as lupas para ampliar. Os valores começam ocultos. O olho ao lado de **Visão financeira** revela ou oculta os números.
 - Os indicadores usam as NFS-e ativas de produção do Cofre para o prestador selecionado. Recebimentos efetivos, despesas e lucro dependem de registros próprios.
 
-![Dashboard com comparativo anual, tributos retidos e participação de clientes fictícios](docs/imagens/dashboard-financeiro.png)
+![Dashboard com comparativo anual, tributos retidos e participação de clientes fictícios](assets/images/documentacao/dashboard-financeiro.png)
 
 ### 🧾 Emitir notas sem dor de cabeça
 - **Escolha o cliente e o serviço.** Descrição, valor e tributos já vêm do cadastro; você só ajusta o que mudou.
@@ -62,7 +62,7 @@ O programa já sabe quem é o cliente, qual serviço você presta para ele e com
 
 - **Escolha a data de competência** no calendário. A data de hoje vem preenchida.
 
-![Tela Emitir com cliente e serviço fictícios selecionados](docs/imagens/emitir-nfse.png)
+![Tela Emitir com cliente e serviço fictícios selecionados](assets/images/documentacao/emitir-nfse.png)
 
 ### 📦 Emitir em lote
 
@@ -71,12 +71,12 @@ O programa já sabe quem é o cliente, qual serviço você presta para ele e com
 - Exporte o histórico em PDF, Excel ou CSV, com opção de incluir XMLs e DANFSe disponíveis no Cofre.
 - Use o ícone **Importar/exportar lote** para transferir os modelos em JSON.
 
-![Emissão em lote simulada, com notas emitidas, a nota em processamento e a fila de espera](docs/imagens/emissao-em-lote.gif)
+![Emissão em lote simulada, com notas emitidas, a nota em processamento e a fila de espera](assets/images/documentacao/emissao-em-lote.gif)
 
 <details>
 <summary><b>Ver o lote após a conclusão</b></summary>
 
-![Registro fictício das notas após a conclusão do lote](docs/imagens/lote-concluido.png)
+![Registro fictício das notas após a conclusão do lote](assets/images/documentacao/lote-concluido.png)
 
 </details>
 
@@ -87,11 +87,19 @@ O programa já sabe quem é o cliente, qual serviço você presta para ele e com
 - **Importe e exporte clientes por planilha** (Excel, OpenDocument ou CSV). Baixe o modelo, preencha e veja uma prévia com os erros de cada linha antes de gravar. O CPF/CNPJ evita duplicados, e o município pode vir pelo código IBGE ou pela cidade e UF.
 - Já aceita o **novo CNPJ com letras e números**.
 
-![Aba Serviço e Tributação no cadastro de um cliente fictício](docs/imagens/cadastro-servico.png)
+![Aba Serviço e Tributação no cadastro de um cliente fictício](assets/images/documentacao/cadastro-servico.png)
 
 ### 🏢 Uma empresa ou várias
 - Ideal para **contadores e escritórios**: cadastre vários prestadores, cada um com o próprio certificado digital, numeração e e-mail.
 - Troque de empresa em um clique, sem misturar nada.
+
+### 🖥️ Vários computadores com os mesmos dados
+- Com o **Baiacu NFS-e Server**, um computador do escritório guarda os dados de todos, e os outros usam o Baiacu no **Modo Cliente**. Cada pessoa entra com a própria conta, com o nível e as empresas liberadas para ela.
+- O servidor reserva cada número de DPS sem repetir entre os computadores, sincroniza o Cofre uma vez para todos e registra quem fez o quê, em qual computador e em qual empresa.
+- O painel do servidor mostra os computadores conectados e as operações em tempo real, aprova ou bloqueia computadores e reúne o backup, os logs e as atualizações. Ele também abre no navegador, pelo **Painel WEB**.
+- O servidor roda no Windows, como serviço, ou no Linux, pelo Docker. Veja [como instalar](#servidor).
+
+![Painel do Baiacu NFS-e Server com computadores conectados e operações em tempo real (dados fictícios)](assets/images/documentacao/servidor-tempo-real.gif)
 
 ### 🗄️ Cofre de notas
 - Traz do **Ambiente Nacional da NFS-e** todas as notas em que a sua empresa aparece: as que você **emitiu** e as que outras empresas emitiram **para você**.
@@ -99,7 +107,7 @@ O programa já sabe quem é o cliente, qual serviço você presta para ele e com
 - Gere o **PDF da nota (DANFSe)** quando quiser e baixe o **XML** a qualquer momento.
 - Exporte para **Excel** ou para um **relatório em PDF**, pronto para mandar ao contador.
 
-![Tela Consultar com filtro de período, notas fictícias e ações para XML e DANFSe](docs/imagens/consultar-nfse.png)
+![Tela Consultar com filtro de período, notas fictícias e ações para XML e DANFSe](assets/images/documentacao/consultar-nfse.png)
 
 ### ✉️ Envio por e-mail
 - A nota vai para o cliente **com o PDF e o XML anexados**, saindo do **seu próprio e-mail**.
@@ -131,12 +139,13 @@ O programa já sabe quem é o cliente, qual serviço você presta para ele e com
 | 🔑 | **Certificado digital A1** da empresa (arquivo `.pfx`) e a senha dele |
 | 🏛️ | Município que aceite a **NFS-e pelo padrão nacional** |
 | 🌐 | Internet para transmitir as notas |
+| 🖥️ | Para usar em vários computadores: um computador que fique ligado com o **Baiacu NFS-e Server** (Windows 10 ou 11, Windows Server ou Linux com Docker) |
 
 ---
 
 ## 🏁 Como começar
 
-1. **Baixe** o instalador `Baiacu-NFS-e-…-setup.exe` em [Releases](https://github.com/williamlala/baiacu-nfse/releases/latest) e abra. Se aparecer a tela azul **"O Windows protegeu o computador"**, clique em **Mais informações** e depois em **Executar assim mesmo** (veja a pergunta frequente abaixo).
+1. **Baixe** o instalador `Baiacu-NFS-e-…-windows-x64-setup.exe` em [Releases](https://github.com/williamlala/baiacu-nfse/releases/latest) e abra. Se preferir não instalar, use a versão portátil `Baiacu-NFS-e-…-x64-portable.zip`: extraia numa pasta em que você possa gravar e abra o `Baiacu NFS-e.exe`.
 2. Avance as telas do instalador. Ele pede permissão de administrador **só nessa hora** e já deixa o programa pronto para **todos os usuários** do computador.
 3. Crie a sua **senha mestra** e o seu usuário.
 4. Cadastre a sua **empresa** e importe o **certificado digital**.
@@ -144,6 +153,148 @@ O programa já sabe quem é o cliente, qual serviço você presta para ele e com
 6. Tudo certo? Mude para **produção** e comece a emitir. 🎉
 
 Ficou alguma dúvida? O [**manual do usuário**](docs/Manual-Baiacu-NFS-e.pdf) explica cada tela, passo a passo.
+
+---
+
+<a id="servidor"></a>
+
+## 🖥️ Baiacu NFS-e Server e Modo Cliente
+
+Com o **Baiacu NFS-e Server**, um computador guarda o database do escritório (cadastros, certificados, notas e numeração) e atende os outros computadores, que usam o Baiacu no **Modo Cliente**. O manual explica cada tela nos capítulos 17 e 18.
+
+### Servidor no Windows
+
+1. No computador que vai guardar os dados, baixe `Baiacu-NFS-e-Server-…-windows-x64-setup.exe` em [Releases](https://github.com/williamlala/baiacu-nfse/releases/latest) e instale. Esse computador precisa ficar ligado enquanto os outros trabalham.
+2. O instalador cria o serviço **Baiacu NFSe - Server**, que inicia com o Windows, libera o servidor no Firewall do Windows e põe o atalho do painel no Menu Iniciar e na Área de Trabalho. O painel abre com a permissão de administrador.
+3. No painel, crie o database com a conta MASTER ou escolha um database que já existe. Guarde a senha mestra mostrada no fim, fora do computador.
+4. Em **Configurações do servidor → Servidor**, copie o **código de acesso**.
+
+Os computadores conectam na porta **8443**, que pode ser trocada no painel. Para conectar de fora do escritório, use uma VPN ou encaminhe a porta no roteador.
+
+Só um Baiacu NFS-e Server pode ficar instalado por computador. Para usar outra cópia ou outra pasta, desinstale antes o servidor instalado. O painel de outra cópia avisa e oferece abrir a desinstalação. O database e os dados em ProgramData podem ser mantidos.
+
+### Modo Cliente
+
+1. Em cada computador, abra o Baiacu e clique em **Modo Cliente**, na tela de entrada, ou use o atalho **Baiacu NFS-e (Modo Cliente)**.
+2. Em **Configurações**, crie um perfil de conexão: cole o código de acesso e informe o endereço do servidor (IP ou nome, na rede local, na VPN ou na internet) e a porta. O perfil aceita duas rotas até o mesmo servidor e a Área de Trabalho Remota (WTS).
+3. Conecte e entre com a sua conta do servidor. Se o servidor pedir aprovação para computadores novos, aprove o computador em **Gerenciar dispositivos**, no painel.
+
+Na versão instalada, os perfis de conexão ficam protegidos na conta do Windows de cada pessoa. Na versão portátil, eles ficam na pasta do Baiacu.
+
+### Painel WEB
+
+O painel do servidor também abre no navegador. No painel do Windows, abra **Configurações do servidor → Painel WEB**, ative o painel, informe o IPv4 ou o domínio de acesso e escolha a porta HTTPS (a padrão é **8444**). Salvar pede a confirmação de um usuário de nível 4 e reinicia o serviço. Para usar um domínio, configure também o DNS.
+
+O painel escuta de verdade no endereço e na porta informados:
+
+| Endereço | Onde o painel escuta |
+|---|---|
+| vazio ou `localhost` | só no próprio computador do servidor |
+| um IPv4 do computador do servidor | só nesse endereço |
+| outro IPv4 (como o IP público de uma VPS, que chega por NAT) ou um domínio | em todas as redes do computador do servidor |
+
+O painel mostra onde está escutando ou, se não conseguiu, o motivo (por exemplo, a porta em uso por outro programa). Liberar a porta no firewall e no provedor de nuvem fica com quem administra o servidor.
+
+No Windows, a cadeia do certificado e a chave HTTPS ficam em `%ProgramData%\Baiacu NFS-e Server\painel-web\certificado.pem` e `chave.pem`. Sem esses arquivos, o painel usa o certificado interno do servidor, que o navegador não reconhece por padrão.
+
+No navegador, o database é escolhido pelo caminho na máquina do servidor, e os backups e os logs são baixados e enviados pelo próprio navegador. A instalação, a parada e a atualização do serviço ficam no painel do Windows. No Linux, elas são feitas pelo Docker.
+
+![Painel WEB do Baiacu NFS-e Server no navegador, com dados fictícios](assets/images/documentacao/servidor-painel-web.gif)
+
+### Servidor no Linux, com Docker
+
+Cada versão traz um pacote para cada arquitetura, com o `.sha256` ao lado. Descubra a do servidor com `uname -m` (`x86_64` é amd64; `aarch64` é arm64):
+
+| Arquivo | Para |
+|---|---|
+| `Baiacu-NFS-e-Server-<versão>-linux-amd64.tar.gz` | Intel e AMD de 64 bits |
+| `Baiacu-NFS-e-Server-<versão>-linux-arm64.tar.gz` | ARM de 64 bits |
+
+O pacote traz a imagem, o `compose.yaml` e o `instalar.sh`. Copie-o para a pasta do servidor (por exemplo, `/docker/baiacu-server`), extraia e instale:
+
+```sh
+sha256sum -c Baiacu-NFS-e-Server-<versão>-linux-amd64.tar.gz.sha256
+tar -xzf Baiacu-NFS-e-Server-<versão>-linux-amd64.tar.gz
+sh instalar.sh
+```
+
+O `instalar.sh` confere se o pacote é da arquitetura do servidor, carrega a imagem (`baiacu-nfse-server:<versão>` e `:latest`), cria a pasta `dados` com o dono certo (usa `sudo` quando precisa), sobe o serviço e mostra como fazer a primeira configuração. A conferência do `.sha256` é opcional, mas recomendada.
+
+O contêiner roda com o usuário `10001`. A pasta `dados` guarda a configuração, os certificados internos, o database e os logs.
+
+O contêiner usa a rede do próprio servidor (`network_mode: host`): as portas e o endereço configurados no Baiacu são os reais, sem remapeamento no Compose. Depois da instalação, o Painel WEB escuta só em `127.0.0.1:8444`, e a porta dos computadores (8443) abre quando o database é configurado. Se uma delas estiver ocupada por outro programa, troque-a pelo terminal; o motivo aparece no resumo das configurações. No Docker Desktop (Windows e macOS), ative **Settings › Resources › Network › Enable host networking** e recrie o contêiner com `docker compose up -d --force-recreate`: sem isso, as portas do servidor não aparecem no computador. Depois de reiniciar o Docker Desktop ou o computador, rode `docker compose restart` pelo mesmo motivo.
+
+Para a primeira configuração, use o terminal:
+
+```sh
+docker compose exec baiacu baiacu-painel
+```
+
+Ou, de outro computador, abra um túnel SSH (`ssh -N -L 8444:127.0.0.1:8444 usuário@servidor`) e use o link com o código de instalação que aparece em `docker compose logs baiacu`. Crie a conta MASTER e guarde a senha mestra exibida no fim. O servidor reinicia e passa a aceitar os computadores.
+
+Para abrir o painel pela rede, informe no terminal, em **Portas e Painel WEB**, o IPv4 ou o domínio de acesso e a porta HTTPS, como na tabela do Painel WEB acima. Para o navegador confiar no HTTPS, coloque a cadeia PEM em `dados/painel-web/certificado.pem` e a chave PEM em `dados/painel-web/chave.pem`, legíveis pelo usuário do contêiner, e reinicie o serviço. O certificado vale para o painel web; os computadores continuam usando o certificado indicado pelo código de acesso.
+
+Para atualizar, faça um backup e repita os mesmos comandos com o pacote da versão nova, na mesma pasta. A pasta `dados` é mantida, e os computadores precisam conectar de novo.
+
+O servidor procura versão nova no GitHub a cada 12 horas (e quando você pede, em **Versão e atualização** no terminal ou em **Configurações › Servidor › Atualizações** no Painel WEB). Quando encontra, os dois painéis avisam e mostram os comandos que baixam o pacote da sua arquitetura, conferem a impressão digital do catálogo assinado e rodam o `instalar.sh`. O servidor não se atualiza sozinho.
+
+<details>
+<summary><b>Instalar sem o instalar.sh</b></summary>
+<br>
+
+```sh
+tar -xzf Baiacu-NFS-e-Server-<versão>-linux-amd64.tar.gz
+docker load -i baiacu-nfse-server-<versão>-amd64.tar
+sudo install -d -m 0700 -o 10001 -g 10001 dados
+docker compose up -d
+docker compose logs baiacu
+```
+
+A imagem também traz uma cópia do `compose.yaml`: `docker run --rm --entrypoint cat baiacu-nfse-server:latest /opt/baiacu/compose.yaml > compose.yaml`.
+
+</details>
+
+<details>
+<summary><b>Gerar a imagem a partir do código-fonte</b></summary>
+<br>
+
+Compile o painel web na raiz do código:
+
+```sh
+flutter pub get --enforce-lockfile
+flutter build web --release --no-pub --no-web-resources-cdn --wasm --pwa-strategy=none -t lib/flutter/servidor/main_web.dart
+```
+
+Gere a imagem para a arquitetura da máquina que vai executá-la (em ARM, use `linux/arm64`):
+
+```sh
+docker buildx build --platform linux/amd64 --load -t baiacu-nfse-server:latest -f rust/Dockerfile.servidor .
+```
+
+</details>
+
+### Painel de terminal no Linux e no Docker
+
+Com o contêiner em execução, abra o menu na pasta do Compose:
+
+```sh
+docker compose exec baiacu baiacu-painel
+```
+
+Numa instalação Linux sem contêiner, rode `baiacu-servidor --painel-terminal` com a mesma conta e o mesmo `BAIACU_DADOS` do serviço. O menu pede um usuário de nível 4. As senhas são digitadas sem eco, e cada alteração pede confirmação.
+
+O topo mostra a versão, a situação, as portas e os computadores conectados. As opções ficam em grupos:
+
+- **Servidor**: o **Resumo das configurações** (tudo o que está em uso, organizado por assunto), a situação com as operações recentes, reiniciar e pausar ou retomar a conexão do servidor;
+- **Computadores e acesso**: aprovar, liberar, bloquear e excluir computadores, o código de acesso, as portas e o Painel WEB;
+- **Dados**: database, senha mestra, backup e restauração, regras de emissão e do Cofre;
+- **Manutenção**: logs e versão.
+
+![Resumo das configurações no painel de terminal do servidor, com dados fictícios](assets/images/documentacao/servidor-terminal.png)
+
+O terminal funciona também com o Painel WEB desligado. A primeira configuração pelo terminal não pede código: quem abre o terminal já administra o Docker do servidor. Para recuperar a conta MASTER de um database existente, use a senha mestra. Com o servidor pausado (**Pausar conexão do servidor**), os computadores se desconectam e não conseguem conectar até a conexão ser retomada, e a sincronização automática do Cofre pausa; os painéis continuam disponíveis. Depois de uma ação que reinicia o servidor, abra o menu de novo.
+
+O backup fica na pasta de dados do servidor. O menu mostra o caminho do ZIP e, para restaurar, aceita um ZIP dentro dela. Use `docker compose cp` para copiar os arquivos.
 
 ---
 
@@ -158,7 +309,7 @@ Nada. O Baiacu NFS-e é gratuito. Se ele facilitar o seu dia, você pode apoiar 
 <details>
 <summary><b>Meus dados vão para algum servidor?</b></summary>
 <br>
-Não. Cadastros, notas, certificado e senhas ficam no seu computador, num banco cifrado. As notas são enviadas só para o sistema nacional da NFS-e, como em qualquer emissor.
+Não para servidores de terceiros. Cadastros, notas, certificado e senhas ficam no seu computador, num banco cifrado. Com o Baiacu NFS-e Server, eles ficam no servidor do seu escritório. As notas são enviadas só para o sistema nacional da NFS-e, como em qualquer emissor.
 </details>
 
 <details>
@@ -186,15 +337,15 @@ Sim. O Cofre de notas busca no Ambiente Nacional as notas emitidas para o seu CN
 </details>
 
 <details>
-<summary><b>O Windows disse "O Windows protegeu o computador". É seguro?</b></summary>
-<br>
-Esse aviso (SmartScreen) aparece para programas novos que ainda não têm um certificado de assinatura de código, que é pago. Não quer dizer que o arquivo tenha vírus. Confira se o instalador veio da página oficial de <a href="https://github.com/williamlala/baiacu-nfse/releases/latest">Releases</a>, clique em <b>Mais informações</b> e depois em <b>Executar assim mesmo</b>. Cada versão é enviada para análise da Microsoft, e o aviso tende a sumir conforme o programa ganha reputação.
-</details>
-
-<details>
 <summary><b>Como recebo as versões novas?</b></summary>
 <br>
 O programa procura versão nova sozinho, na frequência que você escolher nas configurações.
+</details>
+
+<details>
+<summary><b>Dá para usar em vários computadores com os mesmos dados?</b></summary>
+<br>
+Dá. Instale o <b>Baiacu NFS-e Server</b> num computador do escritório e use o Baiacu no <b>Modo Cliente</b> nos outros, cada pessoa com a própria conta. Veja <a href="#servidor">Baiacu NFS-e Server e Modo Cliente</a>.
 </details>
 
 <details>
@@ -206,7 +357,7 @@ Funciona. O programa fica protegido, com bancos compartilhados cifrados. Desde a
 <details>
 <summary><b>Funciona no Mac ou no Linux?</b></summary>
 <br>
-Por enquanto, só no Windows 10 e 11.
+O Baiacu roda no Windows 10 e 11. O Baiacu NFS-e Server roda no Windows e também no Linux, pelo Docker, e atende os computadores com o Baiacu no Modo Cliente.
 </details>
 
 ---
@@ -231,11 +382,11 @@ O Baiacu NFS-e é feito com carinho e distribuído de graça, sem anúncios e se
 
 <table>
   <tr><th></th><th align="left">Moeda</th><th align="left">Rede</th><th align="left">Endereço</th></tr>
-  <tr><td><img src="docs/imagens/cripto/btc.svg" width="28" alt="Bitcoin"></td><td><b>Bitcoin</b> (BTC)</td><td>Bitcoin</td><td><code>bc1qs4r3fpdmahvcm6pxd2r7ctn077ndxzqgn8ntvd</code></td></tr>
-  <tr><td><img src="docs/imagens/cripto/trx.svg" width="28" alt="Tron"></td><td><b>Tron</b> (TRX)</td><td>Tron</td><td><code>TV1YHohhftEayTmh1L63t5kCUqXgWt58K4</code></td></tr>
-  <tr><td><img src="docs/imagens/cripto/eth.svg" width="28" alt="Ethereum"></td><td><b>Ethereum</b> (ETH)</td><td>Ethereum</td><td><code>0xaB91d332f687D03EA45537A8c0fB0BcfedDf0fB1</code></td></tr>
-  <tr><td><img src="docs/imagens/cripto/sol.svg" width="28" alt="Solana"></td><td><b>Solana</b> (SOL)</td><td>Solana</td><td><code>CudVniUfVT5xtihXrDAa7wSr8m9wj416aeLTzD4MweKG</code></td></tr>
-  <tr><td><img src="docs/imagens/cripto/bnb.svg" width="28" alt="BNB"></td><td><b>BNB</b></td><td>BNB Smart Chain (BEP-20)</td><td><code>0xaB91d332f687D03EA45537A8c0fB0BcfedDf0fB1</code></td></tr>
+  <tr><td><img src="assets/images/cripto_btc.svg" width="28" alt="Bitcoin"></td><td><b>Bitcoin</b> (BTC)</td><td>Bitcoin</td><td><code>bc1qs4r3fpdmahvcm6pxd2r7ctn077ndxzqgn8ntvd</code></td></tr>
+  <tr><td><img src="assets/images/cripto_trx.svg" width="28" alt="Tron"></td><td><b>Tron</b> (TRX)</td><td>Tron</td><td><code>TV1YHohhftEayTmh1L63t5kCUqXgWt58K4</code></td></tr>
+  <tr><td><img src="assets/images/cripto_eth.svg" width="28" alt="Ethereum"></td><td><b>Ethereum</b> (ETH)</td><td>Ethereum</td><td><code>0xaB91d332f687D03EA45537A8c0fB0BcfedDf0fB1</code></td></tr>
+  <tr><td><img src="assets/images/cripto_sol.svg" width="28" alt="Solana"></td><td><b>Solana</b> (SOL)</td><td>Solana</td><td><code>CudVniUfVT5xtihXrDAa7wSr8m9wj416aeLTzD4MweKG</code></td></tr>
+  <tr><td><img src="assets/images/cripto_bnb.svg" width="28" alt="BNB"></td><td><b>BNB</b></td><td>BNB Smart Chain (BEP-20)</td><td><code>0xaB91d332f687D03EA45537A8c0fB0BcfedDf0fB1</code></td></tr>
 </table>
 
 > ⚠️ Envie cada moeda **somente pela rede indicada**. Uma rede diferente pode fazer a doação se perder.

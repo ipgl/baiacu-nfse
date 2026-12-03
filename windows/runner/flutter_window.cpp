@@ -65,8 +65,8 @@ LSTATUS GravarInicializacao(const std::wstring& comando, bool ativar, bool ativa
 }
 }  // namespace
 
-FlutterWindow::FlutterWindow(const flutter::DartProject& project, bool oculta, StartupGuard* starting)
-    : project_(project), oculta_(oculta), starting_(starting) {}
+FlutterWindow::FlutterWindow(const flutter::DartProject& project, bool oculta, Instancia* instancia)
+    : project_(project), oculta_(oculta), instancia_(instancia) {}
 
 FlutterWindow::~FlutterWindow() {
   // Normalmente o wWinMain já chamou Destroy(). Aqui é só a garantia: o motor sai antes da janela.
@@ -97,6 +97,21 @@ bool FlutterWindow::OnCreate() {
       flutter_controller_->engine()->messenger(), "baiacu/janela",
       &flutter::StandardMethodCodec::GetInstance());
   janela_->SetMethodCallHandler([this](const auto& chamada, auto resposta) {
+    if (chamada.method_name() == "versao") {
+      const std::string versao = std::to_string(FLUTTER_VERSION_MAJOR) + "." +
+          std::to_string(FLUTTER_VERSION_MINOR) + "." + std::to_string(FLUTTER_VERSION_PATCH) +
+          "." + std::to_string(FLUTTER_VERSION_BUILD);
+      resposta->Success(flutter::EncodableValue(versao));
+      return;
+    }
+    if (chamada.method_name() == "alternarModo") {
+      const auto* cliente = chamada.arguments() ? std::get_if<bool>(chamada.arguments()) : nullptr;
+      const bool alterou = cliente && instancia_ && instancia_->Alternar(*cliente);
+      if (alterou) SetWindowTextW(GetHandle(), Instancia::Titulo(*cliente));
+      if (cliente && !alterou && !oculta_) Instancia::Avisar(*cliente);
+      resposta->Success(flutter::EncodableValue(alterou));
+      return;
+    }
     const bool definir_inicio = chamada.method_name() == "definirInicializacaoAutomatica";
     if (definir_inicio || chamada.method_name() == "inicializacaoAutomatica") {
       const auto* ativar = chamada.arguments() ? std::get_if<bool>(chamada.arguments()) : nullptr;
@@ -150,7 +165,6 @@ bool FlutterWindow::OnCreate() {
   });
 
   flutter_controller_->engine()->SetNextFrameCallback([&]() {
-    if (starting_) starting_->Finish();
     if (oculta_) {
       return;
     }

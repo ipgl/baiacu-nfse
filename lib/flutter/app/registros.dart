@@ -25,13 +25,17 @@ class BotaoRegistros extends StatelessWidget {
       filho: lin(
         [
           const Icon(Icons.notifications_outlined, size: 18),
-          Tx(
-            'Registros (${app.naoLidos})',
-            tam: Letra.texto,
-            peso: app.naoLidos > 0 ? FontWeight.bold : null,
-            largura: TamanhosRegistros.rotuloRegistrosAppNaoLidos.largura,
-            altura: TamanhosRegistros.rotuloRegistrosAppNaoLidos.altura,
-            idLayout: 'TamanhosRegistros.rotuloRegistrosAppNaoLidos',
+          // O contador muda a cada aviso, e cada aviso já vai para o log com o seu texto.
+          ForaDaTrilha(
+            resumo: 'Registros',
+            child: Tx(
+              'Registros (${app.naoLidos})',
+              tam: Letra.texto,
+              peso: app.naoLidos > 0 ? FontWeight.bold : null,
+              largura: TamanhosRegistros.rotuloRegistrosAppNaoLidos.largura,
+              altura: TamanhosRegistros.rotuloRegistrosAppNaoLidos.altura,
+              idLayout: 'TamanhosRegistros.rotuloRegistrosAppNaoLidos',
+            ),
           ),
         ],
         espaco: 6,
@@ -143,7 +147,10 @@ void abrirRegistros(App app) {
           final itens = app.registros.reversed.toList();
           return SizedBox(
             height: 380,
-            child: _Lista(
+            // Cada um destes avisos já está no log: a lista entra só como resumo.
+            child: ForaDaTrilha(
+              resumo: '${itens.length} registro(s) da sessão',
+              child: _Lista(
               espaco: 8,
               filhos: itens.isEmpty
                   ? [
@@ -162,6 +169,7 @@ void abrirRegistros(App app) {
                       ),
                     ]
                   : [for (final r in itens) linha(r)],
+              ),
             ),
           );
         },
@@ -237,6 +245,7 @@ void abrirHistoricoRegistros(App app) {
     ],
   )..por('30');
   var soErros = false;
+  var comTela = false;
   var resumo = '';
   var linhas = <Map<String, dynamic>>[];
   var carregou = false;
@@ -249,6 +258,7 @@ void abrirHistoricoRegistros(App app) {
     final dias = int.tryParse(periodo.valor ?? '30') ?? 30;
     final termo = busca.text.trim();
     final erros = soErros;
+    final tela = comTela;
     resumo = 'Carregando registros...';
     d.atualizar();
     List<Map<String, dynamic>> regs;
@@ -260,6 +270,7 @@ void abrirHistoricoRegistros(App app) {
           'termo': termo,
           'so_erros': erros,
           'limite': teto,
+          'com_tela': tela,
         }))
           Map<String, dynamic>.from(v as Map),
       ];
@@ -309,17 +320,6 @@ void abrirHistoricoRegistros(App app) {
                 altura: TamanhosRegistros.campoBuscarNoTexto.altura,
                 idLayout: 'TamanhosRegistros.campoBuscarNoTexto',
               ),
-              Marcar(
-                idLayout: 'Checkbox.registros.1',
-                rente: false, // vem depois dos campos de busca
-                valor: soErros,
-                rotulo: 'Só erros e avisos',
-                aoMudar: (v) {
-                  soErros = v ?? false;
-                  d.atualizar();
-                  buscar();
-                },
-              ),
               Botao(
                 'Buscar',
                 icone: Icons.search,
@@ -332,6 +332,37 @@ void abrirHistoricoRegistros(App app) {
             quebra: true,
             idLayout: 'Grupo.registros.lin.4',
           ),
+          // Os dois filtros lado a lado, numa linha própria.
+          lin(
+            [
+              Marcar(
+                idLayout: 'Checkbox.registros.1',
+                compacto: true,
+                valor: soErros,
+                rotulo: 'Só erros e avisos',
+                aoMudar: (v) {
+                  soErros = v ?? false;
+                  d.atualizar();
+                  buscar();
+                },
+              ),
+              Marcar(
+                idLayout: 'Checkbox.registros.tela',
+                compacto: true,
+                rente: false, // segunda caixa da linha: o recuo da primeira já alinha
+                valor: comTela,
+                rotulo: 'Cliques e telas',
+                dica: 'Mostra também cada clique e o que apareceu na tela',
+                aoMudar: (v) {
+                  comTela = v ?? false;
+                  d.atualizar();
+                  buscar();
+                },
+              ),
+            ],
+            espaco: 16,
+            idLayout: 'Grupo.registros.lin.filtros',
+          ),
           Tx(
             resumo,
             tam: Letra.apoio,
@@ -343,73 +374,77 @@ void abrirHistoricoRegistros(App app) {
           divisor(altura: 1),
           // marcar/copiar com o mouse
           Expanded(
-            child: SelectionArea(
-              child: _Lista(
-                espaco: 6,
-                padding: const EdgeInsets.fromLTRB(0, 4, 0, 4),
-                filhos: !carregou
-                    ? const []
-                    : linhas.isEmpty
-                    ? [
-                        Tx(
-                          'Nenhum registro no período.',
-                          italico: true,
-                          cor: Colors.grey.shade600,
-                          largura: TamanhosRegistros
-                              .rotuloNenhumRegistroNoPeriodo
-                              .largura,
-                          altura: TamanhosRegistros
-                              .rotuloNenhumRegistroNoPeriodo
-                              .altura,
-                          idLayout:
-                              'TamanhosRegistros.rotuloNenhumRegistroNoPeriodo',
-                        ),
-                      ]
-                    : [
-                        for (final r in linhas)
-                          lin(
-                            [
-                              Icon(
-                                r['erro'] == true
-                                    ? Icons.error_outline
-                                    : Icons.check_circle_outline,
-                                size: 16,
-                                color: r['erro'] == true
-                                    ? Colors.red.shade700
-                                    : Colors.green.shade700,
-                              ),
-                              Tx(
-                                quando(r['quando'] as String),
-                                tam: Letra.apoio,
-                                largura: TamanhosRegistros
-                                    .rotuloQuandoRQuandoAsString
-                                    .largura,
-                                cor: Colors.grey.shade700,
-                                altura: TamanhosRegistros
-                                    .rotuloQuandoRQuandoAsString
-                                    .altura,
-                                idLayout: 'TamanhosRegistros.rotuloQuandoRQuandoAsString',
-                              ),
-                              Expanded(
-                                child: Tx(
-                                  r['msg'] as String,
+            // São linhas do próprio log: lidas de novo, voltariam a ele a cada consulta.
+            child: ForaDaTrilha(
+              resumo: carregou ? '${linhas.length} linha(s) do log' : null,
+              child: SelectionArea(
+                child: _Lista(
+                  espaco: 6,
+                  padding: const EdgeInsets.fromLTRB(0, 4, 0, 4),
+                  filhos: !carregou
+                      ? const []
+                      : linhas.isEmpty
+                      ? [
+                          Tx(
+                            'Nenhum registro no período.',
+                            italico: true,
+                            cor: Colors.grey.shade600,
+                            largura: TamanhosRegistros
+                                .rotuloNenhumRegistroNoPeriodo
+                                .largura,
+                            altura: TamanhosRegistros
+                                .rotuloNenhumRegistroNoPeriodo
+                                .altura,
+                            idLayout:
+                                'TamanhosRegistros.rotuloNenhumRegistroNoPeriodo',
+                          ),
+                        ]
+                      : [
+                          for (final r in linhas)
+                            lin(
+                              [
+                                Icon(
+                                  r['erro'] == true
+                                      ? Icons.error_outline
+                                      : Icons.check_circle_outline,
+                                  size: 16,
+                                  color: r['erro'] == true
+                                      ? Colors.red.shade700
+                                      : Colors.green.shade700,
+                                ),
+                                Tx(
+                                  quando(r['quando'] as String),
                                   tam: Letra.apoio,
                                   largura: TamanhosRegistros
-                                      .rotuloRMsgAsString
+                                      .rotuloQuandoRQuandoAsString
                                       .largura,
+                                  cor: Colors.grey.shade700,
                                   altura: TamanhosRegistros
-                                      .rotuloRMsgAsString
+                                      .rotuloQuandoRQuandoAsString
                                       .altura,
-                                  idLayout:
-                                      'TamanhosRegistros.rotuloRMsgAsString',
+                                  idLayout: 'TamanhosRegistros.rotuloQuandoRQuandoAsString',
                                 ),
-                              ),
-                            ],
-                            espaco: 8,
-                            cruzado: CrossAxisAlignment.start,
-                            idLayout: 'Grupo.registros.lin.5',
-                          ),
-                      ],
+                                Expanded(
+                                  child: Tx(
+                                    r['msg'] as String,
+                                    tam: Letra.apoio,
+                                    largura: TamanhosRegistros
+                                        .rotuloRMsgAsString
+                                        .largura,
+                                    altura: TamanhosRegistros
+                                        .rotuloRMsgAsString
+                                        .altura,
+                                    idLayout:
+                                        'TamanhosRegistros.rotuloRMsgAsString',
+                                  ),
+                                ),
+                              ],
+                              espaco: 8,
+                              cruzado: CrossAxisAlignment.start,
+                              idLayout: 'Grupo.registros.lin.5',
+                            ),
+                        ],
+                ),
               ),
             ),
           ),

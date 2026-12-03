@@ -170,8 +170,18 @@ class CofreState extends State<TelaCofre> with TelaGuardada<TelaCofre> {
     app.cofreProxima = _autoProxima;
     app.cofreAtualizarSituacao = _atualizarSituacao;
     app.cofreCuidar = _cuidar;
-    // Cofre: manutenção do banco de notas e, se ligada, a sincronização automática.
-    _iniciarAutomatica();
+    // Cofre: manutenção do banco de notas e, se ligada, a sincronização automática. No modo
+    // cliente, as duas são do servidor: cada computador consultaria o ADN pelo mesmo prestador.
+    if (!Nucleo.modoCliente) {
+      _iniciarAutomatica();
+    } else {
+      // Só para mostrar o intervalo na faixa da última consulta.
+      chamar<Map>('cofre.config').then((cfg) {
+        if (mounted && app.autoCfg.isEmpty) {
+          app.autoCfg = Map<String, dynamic>.from(cfg);
+        }
+      }, onError: (Object _) {});
+    }
   }
 
   void _redesenhar() => redesenhar();
@@ -232,6 +242,8 @@ class CofreState extends State<TelaCofre> with TelaGuardada<TelaCofre> {
   /// A lista só é recarregada quando o prestador mudou (ou na 1ª vez) ou quando uma nota foi
   /// emitida/cancelada desde então.
   void _entrar() {
+    // O administrador pode ter mudado a sincronização no servidor com o Baiacu aberto.
+    unawaited(app.atualizarRegrasServidor().then((_) => _redesenhar()));
     if (_carregadoPrest != app.prestador) {
       _pagina = 0;
       carregarPagina();
@@ -446,7 +458,8 @@ class CofreState extends State<TelaCofre> with TelaGuardada<TelaCofre> {
         }
         if (app.autoCfg['automatica'] == true) {
           texto +=
-              ' · automática a cada ${intervaloTexto((app.autoCfg['intervalo'] as num).toInt())}';
+              ' · automática a cada ${intervaloTexto((app.autoCfg['intervalo'] as num).toInt())}'
+              '${Nucleo.modoCliente ? ', pelo servidor' : ''}';
         }
       } catch (_) {
         texto = ''; // a lista já mostra o erro do banco
@@ -572,7 +585,13 @@ class CofreState extends State<TelaCofre> with TelaGuardada<TelaCofre> {
       if (tot != null) {
         final semRede = (tot['sem_rede'] as String?) ?? '';
         final erros = (tot['erros'] as List?) ?? const [];
-        if (semRede.isNotEmpty) {
+        if (tot['em_andamento'] == true) {
+          // Outro computador (ou a rodada automática) está consultando o mesmo prestador.
+          app.toast(
+            'Cofre: o servidor já está sincronizando este prestador. As notas novas aparecem '
+            'quando a consulta terminar.',
+          );
+        } else if (semRede.isNotEmpty) {
           app.toast('Cofre: $semRede', erro: true);
         } else if (erros.isNotEmpty) {
           // o mesmo erro nos dois ambientes aparece uma vez só
@@ -613,6 +632,7 @@ class CofreState extends State<TelaCofre> with TelaGuardada<TelaCofre> {
   /// Manutenção do banco de notas: confere, recupera da cópia de segurança se preciso e
   /// refaz a cópia quando está velha. Só fala com o usuário se houve recuperação ou problema.
   Future<void> _cuidar() async {
+    if (Nucleo.modoCliente) return; // o servidor confere o banco de notas
     try {
       final m = Map<String, dynamic>.from(
         await chamar<Map>('cofre.manutencao'),
@@ -1617,9 +1637,14 @@ class CofreState extends State<TelaCofre> with TelaGuardada<TelaCofre> {
     // "Cancelar", com o ícone girando — clicar cancela.
     final icone = IconeGiratorio(_giro, Icons.sync);
     final vermelho = Colors.red.shade700;
+    // No modo cliente, o servidor pode ter desativado a sincronização pelos computadores.
+    final semManual = !_sincAtiva && !app.sincronizacaoManual;
     final botaoSinc = comDica(
       _sincAtiva
           ? 'Parar a sincronização (o lote em andamento é descartado)'
+          : semManual
+          ? 'O servidor desativou a sincronização pelos computadores. As notas chegam pela '
+                'sincronização automática do servidor.'
           : _dicaSinc,
       ElementoLayoutGenerico(
         width: TamanhosCofre.botaoSincronizar.largura,
@@ -1638,9 +1663,9 @@ class CofreState extends State<TelaCofre> with TelaGuardada<TelaCofre> {
               : null,
           autofocus: false,
           // desabilitado até a sincronização parar de fato
-          onPressed: (inerte || _sincCancelando) ? null : _botao,
-          onLongPress: (inerte || _sincCancelando) ? null : () {},
-          onHover: (inerte || _sincCancelando) ? null : (_) {},
+          onPressed: (inerte || _sincCancelando || semManual) ? null : _botao,
+          onLongPress: (inerte || _sincCancelando || semManual) ? null : () {},
+          onHover: (inerte || _sincCancelando || semManual) ? null : (_) {},
           clipBehavior: Clip.none,
           icon: icone,
           label: Text(

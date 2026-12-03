@@ -1,6 +1,9 @@
 library;
 
-import '../nucleo.dart';
+import 'package:flutter/foundation.dart' show kIsWeb;
+
+import '../nucleo.dart'
+    if (dart.library.js_interop) '../acesso/nucleo_acesso_web.dart';
 
 String brlDigitos(String s) {
   final d = s.replaceAll(RegExp(r'[^0-9]'), '');
@@ -35,6 +38,8 @@ String decimalBrl(String s) {
 
 String moeda(String s) => s.trim().isEmpty
     ? '—'
+    : kIsWeb
+    ? decimalBrl(s)
     : Nucleo.ja<String>('texto.fmt_money_br', {'valor': s});
 String dataHora(String s) {
   final r = s.trim().replaceAll('T', ' ');

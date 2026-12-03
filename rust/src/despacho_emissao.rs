@@ -56,13 +56,17 @@ pub fn executar(metodo: &str, a: &Value) -> Option<Res<Value>> {
         }
         "emissao.namespaces" => emissao::namespaces().map(|(n, d)| json!([n, d])),
         "emissao.emitir" => (|| {
-            emissao::emitir(
+            let protocolo = a.get("protocolo").map(|_| texto(a, "protocolo")).transpose()?;
+            emissao::emitir_com_preparo(
                 texto(a, "prestador")?,
                 texto(a, "tomador")?,
                 texto(a, "servico")?,
                 texto_ou(a, "cert", ""),
                 texto(a, "ambiente")?,
                 &forcados(a, "extra_overrides")?,
+                None,
+                None,
+                protocolo,
             )
         })(),
 
@@ -90,9 +94,27 @@ pub fn executar(metodo: &str, a: &Value) -> Option<Res<Value>> {
                 texto_ou(a, "tomador_nome", ""),
             ))
         })(),
-        "emissao.list_pendentes" => {
-            (|| js(emissao::list_pendentes(texto_ou(a, "prestador", ""))?))()
-        }
+        "emissao.list_pendentes" => (|| {
+            let prestador = texto_ou(a, "prestador", "");
+            let mut dados = js(emissao::list_pendentes(prestador)?)?;
+            if logico(a, "incluir_canceladas") && let Some(linhas) = dados.as_array_mut() {
+                linhas.extend(emissao::list_envios_cancelados(
+                    prestador, texto_ou(a, "ini", ""), texto_ou(a, "fim", ""),
+                    texto_ou(a, "ambiente", ""),
+                )?);
+            }
+            Ok(dados)
+        })(),
+        "emissao.conferir_numeracao" => (|| {
+            emissao::conferir_numeracao(
+                texto(a, "prestador")?,
+                texto(a, "ambiente")?,
+                crate::despacho::logico(a, "aplicar"),
+            )
+        })(),
+        "emissao.conferir_status_cancelado" => (|| {
+            emissao::conferir_status_cancelado(texto(a, "prestador")?, texto(a, "id")?)
+        })(),
         "emissao.count_pendentes" => {
             (|| js(emissao::count_pendentes(texto_ou(a, "prestador", ""))?))()
         }

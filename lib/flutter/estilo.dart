@@ -103,12 +103,27 @@ const larguraFiltroData = 154.0;
 const larguraFiltroPeriodo = 200.0;
 
 abstract final class TamanhosDashboard {
-  static const periodo = Tamanho(largura: larguraFiltroPeriodo, id: 'Dashboard.periodo');
+  static const periodo = Tamanho(
+    largura: larguraFiltroPeriodo,
+    id: 'Dashboard.periodo',
+  );
   static const base = Tamanho(largura: larguraFiltroData, id: 'Dashboard.base');
   static const modo = Tamanho(largura: 158, id: 'Dashboard.modo');
-  static const visibilidade = Tamanho(largura: 40, altura: 40, id: 'Dashboard.visibilidade');
-  static const aproximar = Tamanho(largura: 36, altura: 36, id: 'Dashboard.grafico.aproximar');
-  static const afastar = Tamanho(largura: 36, altura: 36, id: 'Dashboard.grafico.afastar');
+  static const visibilidade = Tamanho(
+    largura: 40,
+    altura: 40,
+    id: 'Dashboard.visibilidade',
+  );
+  static const aproximar = Tamanho(
+    largura: 36,
+    altura: 36,
+    id: 'Dashboard.grafico.aproximar',
+  );
+  static const afastar = Tamanho(
+    largura: 36,
+    altura: 36,
+    id: 'Dashboard.grafico.afastar',
+  );
   static const repetir = Tamanho(id: 'Dashboard.repetir');
   static const cofre = Tamanho(id: 'Dashboard.cofre');
 }
@@ -353,8 +368,11 @@ abstract final class TamanhosDadosCliente {
 /// Serviços e tributos - cadastro do cliente.
 abstract final class TamanhosServicosTributos {
   static const botaoRecarregarServicos = Tamanho(
-    largura: null, altura: null, id: 'TamanhosServicosTributos.botaoRecarregarServicos',
+    largura: null,
+    altura: null,
+    id: 'TamanhosServicosTributos.botaoRecarregarServicos',
   );
+
   /// rotulo
   static const campoRotulo = Tamanho(
     largura: 520,
@@ -1135,7 +1153,11 @@ abstract final class TamanhosConfiguracoes {
   );
 
   /// Texto do cartão "Apoie este projeto"
-  static const rotuloApoio = Tamanho(largura: null, altura: null, id: 'TamanhosConfiguracoes.rotuloApoio');
+  static const rotuloApoio = Tamanho(
+    largura: null,
+    altura: null,
+    id: 'TamanhosConfiguracoes.rotuloApoio',
+  );
 
   /// Acessar página GitHub
   static const botaoPaginaGithub = Tamanho(
@@ -1563,6 +1585,34 @@ abstract final class TamanhosConfiguracoes {
     largura: null,
     altura: null,
     id: 'TamanhosConfiguracoes.botaoSalvarAmbienteENumeracao',
+  );
+
+  /// Conferir numeração (com as notas do Cofre)
+  static const botaoConferirNumeracao = Tamanho(
+    largura: null,
+    altura: null,
+    id: 'TamanhosConfiguracoes.botaoConferirNumeracao',
+  );
+
+  /// Janela "Conferir numeração": cada linha do resultado
+  static const rotuloConferenciaNumeracao = Tamanho(
+    largura: null,
+    altura: null,
+    id: 'TamanhosConfiguracoes.rotuloConferenciaNumeracao',
+  );
+
+  /// Janela "Conferir numeração": a nota de apoio
+  static const rotuloConferenciaNumeracaoNota = Tamanho(
+    largura: null,
+    altura: null,
+    id: 'TamanhosConfiguracoes.rotuloConferenciaNumeracaoNota',
+  );
+
+  /// Devolver os números
+  static const botaoDevolverNumeros = Tamanho(
+    largura: null,
+    altura: null,
+    id: 'TamanhosConfiguracoes.botaoDevolverNumeros',
   );
 
   /// Ambientes
@@ -3138,6 +3188,26 @@ abstract final class TamanhosAjuda {
   );
 }
 
+/// Estorno das notas de um registro de Emissões realizadas (mesmas medidas do estorno da
+/// Consultar).
+abstract final class TamanhosEstornoLote {
+  static const campoMotivo = Tamanho(
+    largura: 340,
+    altura: null,
+    id: 'TamanhosEstornoLote.campoMotivo',
+  );
+  static const campoJustificativa = Tamanho(
+    largura: 540,
+    altura: null,
+    id: 'TamanhosEstornoLote.campoJustificativa',
+  );
+  static const rotuloResumo = Tamanho(
+    largura: 540,
+    altura: null,
+    id: 'TamanhosEstornoLote.rotuloResumo',
+  );
+}
+
 abstract final class TamanhosDialogos {
   static const linkNotasAtualizacao = Tamanho(
     largura: null,
@@ -3835,6 +3905,62 @@ abstract final class TamanhosUsuarios {
 
 /// Acesso e recuperação de senha.
 abstract final class TamanhosAcesso {
+  static const cartaoCliente = Tamanho(largura: 560);
+
+  /// Configurações do cliente. Altura null: a do conteúdo com o WTS aberto (fixa). Largura:
+  /// a linha de uma conexão (642) mais as margens do cartão.
+  static const configuracaoCliente = Tamanho(largura: 710);
+
+  // As configurações do cliente são colunas: caixa de marcar (28), nome da conexão (220),
+  // endereço ou servidor WTS (230), porta (80) e a situação (36), com 12 entre elas. O perfil,
+  // o código de acesso e a conta do WTS começam na coluna do nome.
+  static const marcarRotaCliente = Tamanho(largura: 28);
+  static const nomeRotaCliente = Tamanho(largura: 220);
+  static const seletorPerfilConfiguracao = Tamanho(largura: 220);
+  static const nomePerfilConfiguracao = Tamanho(largura: 230);
+
+  /// Botões do rodapé das configurações do cliente: tamanho automático, como nas
+  /// Configurações do programa.
+  static const editarPerfilCliente = Tamanho(largura: null, altura: null);
+  static const salvarPerfilCliente = Tamanho(largura: null, altura: null);
+  static const excluirPerfilCliente = Tamanho(largura: null, altura: null);
+  static const novoPerfilCliente = Tamanho(largura: null, altura: null);
+
+  /// Abaixo desta largura, o rodapé das configurações do cliente quebra em linhas.
+  static const double rodapeConfiguracaoEmLinha = 360;
+
+  /// Espaço a mais nas configurações do cliente entre o perfil e as conexões e entre o WTS e
+  /// os botões do rodapé.
+  static const double respiroConfiguracaoCliente = 10;
+
+  /// Voltar (configurações e login do cliente): mesma altura do botão Modo Normal.
+  static const voltarConfiguracaoCliente = Tamanho(largura: null, altura: 36);
+  static const enderecoRemotoCliente = Tamanho(largura: 230);
+  static const servidorWtsCliente = Tamanho(largura: 230);
+
+  /// Nome da conexão + 12 + endereço.
+  static const codigoCliente = Tamanho(largura: 462);
+  static const usuarioWtsCliente = Tamanho(largura: 220);
+  static const senhaWtsCliente = Tamanho(largura: 230);
+  static const seletorCliente = Tamanho(largura: 232);
+  static const conectarCliente = Tamanho(largura: 232);
+  /// Marca do acesso ao servidor: o baiacu do cliente, a linha e o baiacu de coroa.
+  static const marcaCliente = Tamanho(largura: 250);
+  static const mensagemCliente = Tamanho(altura: 58);
+  static const portaCliente = Tamanho(
+    largura: 80,
+    altura: null,
+    id: 'Campo.acesso_servidor.remota1Porta',
+  );
+
+  static const acaoRotaCliente = Tamanho(largura: 36, altura: 36);
+
+  static const alternarModo = Tamanho(
+    largura: null,
+    altura: 36,
+    id: 'TamanhosAcesso.alternarModo',
+  );
+
   /// Usuário
   static const campoUsuario = Tamanho(
     largura: 320,
@@ -3981,4 +4107,58 @@ abstract final class TamanhosAcesso {
     altura: null,
     id: 'TamanhosAcesso.botaoAcao2',
   );
+}
+
+abstract final class TamanhosPainelServidor {
+  /// Janela das configurações do servidor (com abas: a altura é a da área das abas).
+  static const configuracao = Tamanho(largura: 680, altura: 540);
+
+  /// Listas das abas Cofre e Logs.
+  static const listaAmbientes = Tamanho(largura: 260, altura: null);
+  static const listaCurta = Tamanho(largura: 170, altura: null);
+
+  /// Nível do log: cabe "Debug + trilha da tela".
+  static const listaNivelLog = Tamanho(largura: 240, altura: null);
+
+  /// Janelas que pedem um usuário de nível 4 (backup, senha mestra, banco de notas).
+  static const nivel4 = Tamanho(largura: 470);
+  static const campoNivel4 = Tamanho(largura: 420, altura: null);
+
+  /// Botões grandes da primeira configuração (selecionar ou criar database).
+  static const opcaoDatabase = Tamanho(largura: 248, altura: null);
+
+  /// Janela das configurações sem database: só os dois botões grandes, lado a lado.
+  static const primeiraConfiguracao = Tamanho(largura: 2 * 248 + 12);
+
+  /// Folga à direita das abas das configurações: a barra de rolagem fica nela, fora dos
+  /// cartões.
+  static const calhaConfiguracao = 16.0;
+
+  /// Janela "Criar novo database".
+  static const criarDatabase = Tamanho(largura: 430);
+  static const campoCriarDatabase = Tamanho(largura: 380, altura: null);
+
+  /// Janela da senha mestra recém-criada.
+  static const senhaMestra = Tamanho(largura: 520);
+
+  /// Campo da porta nas configurações.
+  static const porta = Tamanho(largura: 120, altura: null);
+  static const enderecoWeb = Tamanho(largura: 300, altura: null);
+  static const codigo = Tamanho(largura: 520);
+
+  /// Botão "Gerenciar dispositivos" do cabeçalho.
+  static const gerenciarDispositivos = Tamanho(largura: null, altura: 40);
+
+  /// Janela "Dispositivos": largura máxima e altura da lista.
+  static const dispositivos = Tamanho(largura: 980, altura: 460);
+  static const pesquisarDispositivo = Tamanho(largura: 360, altura: null);
+
+  /// Linha da lista de dispositivos.
+  static const linhaDispositivo = Tamanho(altura: 56);
+
+  /// Linha da lista de operações em tempo real.
+  static const linhaOperacao = Tamanho(altura: 26);
+
+  /// Coluna do horário na lista de operações.
+  static const horarioOperacao = Tamanho(largura: 132);
 }

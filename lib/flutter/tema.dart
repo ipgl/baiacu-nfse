@@ -60,18 +60,24 @@ Aparencia aparenciaAtual = Aparencia.padrao;
 /// [realceHover]: mesma coisa, mais uma cor de hover VISÍVEL para as áreas clicáveis que usam a
 /// do tema (cabeçalho de expansão, itens de lista) — a de fábrica é preto a 4%, quase
 /// invisível. Só para temas ESCOPADOS; o da página não muda.
-ThemeData temaApp({Aparencia? cores, bool realceHover = false}) {
+ThemeData temaApp({
+  Aparencia? cores,
+  bool realceHover = false,
+  TargetPlatform? plataforma,
+  String? fonte,
+}) {
   final a = cores ?? aparenciaAtual;
-  final pronto = _temasApp[(a, realceHover)];
+  final chave = (a, realceHover, plataforma, fonte);
+  final pronto = _temasApp[chave];
   if (pronto != null) return pronto;
   // (a Personalização experimenta muitas cores seguidas: as antigas não ficam guardadas)
   if (_temasApp.length >= 8) _temasApp.clear();
-  return _temasApp[(a, realceHover)] = _montarTemaApp(a, realceHover);
+  return _temasApp[chave] = _montarTemaApp(a, realceHover, plataforma, fonte);
 }
 
 // Montar um tema custa caro (a paleta inteira sai da cor-semente) e um tema novo, mesmo
 // igual, faz tudo o que depende dele ser refeito: cada combinação é montada uma vez só.
-final Map<(Aparencia, bool), ThemeData> _temasApp = {};
+final Map<(Aparencia, bool, TargetPlatform?, String?), ThemeData> _temasApp = {};
 final Map<Aparencia, ThemeData> _temasTrilho = {};
 
 /// O hot reload preserva os mapas globais; refaz o tema com as fontes editadas.
@@ -172,10 +178,17 @@ ThemeData _comLetras(ThemeData tema) {
   );
 }
 
-ThemeData _montarTemaApp(Aparencia a, bool realceHover) {
+ThemeData _montarTemaApp(
+  Aparencia a,
+  bool realceHover,
+  TargetPlatform? plataforma,
+  String? fonte,
+) {
   var tema = ThemeData(
     colorSchemeSeed: Colors.indigo,
     brightness: Brightness.light,
+    platform: plataforma,
+    fontFamily: fonte,
   );
   // Só as superfícies são trocadas; o resto da paleta continua saindo do índigo. Os fatores
   // reproduzem os degraus do tema de fábrica (tons 96 > 94 > 92 > 90).

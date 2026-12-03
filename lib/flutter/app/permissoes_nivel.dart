@@ -221,7 +221,7 @@ void abrirPermissoesNivel(App app) {
     final cores = Theme.of(context).colorScheme;
     DataColumn cabecalho(String texto, {bool centralizado = false}) =>
         DataColumn(
-          label: Tx(texto, tam: Letra.cabecalhoDaTabela, peso: FontWeight.bold),
+          label: Tx(texto, tam: Letra.cabecalhoDaTabela, peso: FontWeight.bold, idLayout: 'Texto.permissoes_nivel.cabecalho'),
           headingRowAlignment: centralizado
               ? MainAxisAlignment.center
               : MainAxisAlignment.start,
@@ -230,15 +230,27 @@ void abrirPermissoesNivel(App app) {
     DataRow linha(_Linha item, LocalKey chave) {
       final (regra, profundidade) = item;
       final ativa = principal && regra == selecionado;
+      // Aberto: azul mais forte; sob o mouse: o azul claro. A cor é só a do fundo da linha:
+      // o realce próprio da tabela (tinta do hover e do clique) fica transparente, porque
+      // pintado por cima dessa cor ele deixava a linha preta de vez em quando.
+      final fundo = ativa
+          ? Color.alphaBlend(
+              cores.primary.withValues(alpha: 0.16),
+              cores.secondaryContainer,
+            )
+          : linhaSobMouse == regra.id && !ocupado
+          ? cores.secondaryContainer
+          : null;
       return DataRow(
         key: chave,
         selected: ativa,
-        color: WidgetStatePropertyAll(
-          linhaSobMouse == regra.id
-              ? hoverPadrao.resolve({WidgetState.hovered})
-              : ativa
-              ? cores.secondaryContainer
-              : null,
+        color: WidgetStateProperty.resolveWith(
+          (estados) =>
+              estados.contains(WidgetState.hovered) ||
+                  estados.contains(WidgetState.pressed) ||
+                  estados.contains(WidgetState.focused)
+              ? Colors.transparent
+              : fundo ?? Colors.transparent,
         ),
         mouseCursor: WidgetStatePropertyAll(
           principal && !ocupado
@@ -323,7 +335,7 @@ void abrirPermissoesNivel(App app) {
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             const Tx(
-              'Escolha o nível mínimo de cada ação. O nível do módulo pai também se aplica.',
+              'Escolha o nível mínimo de cada ação. O nível do módulo pai também se aplica.', idLayout: 'Texto.permissoes_nivel.explicacao',
             ),
             const SizedBox(height: 12),
             CampoTexto(
@@ -331,7 +343,7 @@ void abrirPermissoesNivel(App app) {
               rotulo: 'Buscar módulo ou ação',
               iconePrefixo: const Icon(Icons.search),
               expandir: true,
-              aoMudar: (_) => aoVivo.tecla(filtrar, viva: () => d.aberto),
+              aoMudar: (_) => aoVivo.tecla(filtrar, viva: () => d.aberto), idLayout: 'Campo.permissoes_nivel.busca',
             ),
             const SizedBox(height: 12),
             Expanded(
@@ -357,12 +369,9 @@ void abrirPermissoesNivel(App app) {
                             Positioned.fill(
                               top: Medida.cabecalhoDaTabela,
                               child: Center(
-                                child: Text(
-                                  selecionado == null
+                                child: Tx(selecionado == null
                                       ? 'Nenhum módulo ou ação encontrado.'
-                                      : 'Nenhuma ação neste módulo.',
-                                  textAlign: TextAlign.center,
-                                ),
+                                      : 'Nenhuma ação neste módulo.', alinhar: TextAlign.center, idLayout: 'Texto.permissoes_nivel.texto372'),
                               ),
                             ),
                         ],
@@ -373,7 +382,7 @@ void abrirPermissoesNivel(App app) {
               ),
             ),
             divisor(altura: 12),
-            if (alterado) const Tx('Alterações não salvas', tam: Letra.apoio),
+            if (alterado) const Tx('Alterações não salvas', tam: Letra.apoio, idLayout: 'Texto.permissoes_nivel.alteracoesNaoSalvas'),
           ],
         ),
       );
@@ -390,14 +399,14 @@ void abrirPermissoesNivel(App app) {
                     mouseCursor: WidgetStateMouseCursor.clickable,
                   ),
                   onPressed: () => transferir(_Transferencia.exportar),
-                  child: const Text('Exportar permissões'),
+                  child: const Tx('Exportar permissões', idLayout: 'Texto.permissoes_nivel.exportarPermissoes'),
                 ),
                 MenuItemButton(
                   style: const ButtonStyle(
                     mouseCursor: WidgetStateMouseCursor.clickable,
                   ),
                   onPressed: () => transferir(_Transferencia.importar),
-                  child: const Text('Importar permissões'),
+                  child: const Tx('Importar permissões', idLayout: 'Texto.permissoes_nivel.importarPermissoes'),
                 ),
               ],
               builder: (_, controle, _) => Botao.contorno(

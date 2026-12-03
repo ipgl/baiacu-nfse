@@ -3,19 +3,15 @@ use std::collections::BTreeMap;
 use std::ops::{Deref, DerefMut};
 use std::sync::{LockResult, Mutex, MutexGuard, PoisonError};
 
-#[cfg(windows)]
 thread_local! {
     static CLIENTE: std::cell::Cell<u32> = const { std::cell::Cell::new(0) };
 }
 
 pub(crate) fn atual() -> u32 {
-    #[cfg(windows)]
-    return CLIENTE.with(std::cell::Cell::get);
-    #[cfg(not(windows))]
-    0
+    CLIENTE.with(std::cell::Cell::get)
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, feature = "servidor"))]
 pub(crate) fn com_cliente<T>(pid: u32, executar: impl FnOnce() -> T) -> T {
     struct Restaurar(u32);
     impl Drop for Restaurar {
@@ -49,7 +45,7 @@ impl<T: Default> PorCliente<T> {
         }
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, feature = "servidor"))]
     pub(crate) fn esquecer(&self, pid: u32) {
         self.0.lock().unwrap_or_else(PoisonError::into_inner).remove(&pid);
     }

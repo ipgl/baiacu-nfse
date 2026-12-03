@@ -1,12 +1,11 @@
-/// Seletores de arquivo do Windows ("Abrir" e "Salvar como"), com título, nome sugerido e
-/// filtro de extensão. A janela do sistema roda fora da linha de execução da tela, que
-/// continua desenhando enquanto ela está aberta.
+/// Seletores de arquivos e pastas do Windows.
 library;
 
 import 'dart:ffi';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
+import 'package:file_selector_windows/file_selector_windows.dart';
 
 final class _Ofn extends Struct {
   @Uint32()
@@ -135,6 +134,13 @@ Future<String?> escolherArquivo({
   required String titulo,
   List<String> extensoes = const [],
 }) => _dialogo(false, titulo, '', extensoes);
+
+/// O caminho da pasta escolhida, ou nulo se o usuário desistiu.
+Future<String?> escolherPasta({String? pastaInicial}) =>
+    FileSelectorWindows().getDirectoryPath(
+      initialDirectory: pastaInicial,
+      confirmButtonText: 'Selecionar pasta',
+    );
 
 /// "Salvar como": o caminho de destino, ou nulo se o usuário desistiu.
 Future<String?> salvarArquivo({

@@ -16,9 +16,20 @@ use crate::{banco, caminhos, chaves, registro, segredos, usuarios};
 /// Por onde uma chamada demorada avisa do andamento (cada aviso é um JSON).
 pub type Avisar<'a> = &'a dyn Fn(&Value);
 
+/// Linhas aceitas num único `registro.registrar` com `linhas`.
+const LIMITE_LINHAS_POR_PEDIDO: usize = 500;
+
 /// Chama e embrulha o resultado/erro no envelope; as chamadas demoradas avisam do andamento.
 pub fn chamar_avisando(metodo: &str, args: &Value, avisar: Avisar) -> Value {
     envelope(com_acesso(metodo, || {
+        registro::com_operador(crate::permissoes::operador_id(), || executar(metodo, args, avisar))
+    }))
+}
+
+/// O Baiacu Server já mantém o bloqueio exclusivo do arquivo durante a execução.
+#[cfg(feature = "servidor")]
+pub(crate) fn chamar_servidor(metodo: &str, args: &Value, avisar: Avisar) -> Value {
+    envelope(com_acesso_interno(metodo, || {
         registro::com_operador(crate::permissoes::operador_id(), || executar(metodo, args, avisar))
     }))
 }
@@ -39,11 +50,26 @@ pub(crate) fn chamar_servico(
 }
 
 pub(crate) fn com_acesso<T>(metodo: &str, executar: impl FnOnce() -> Res<T>) -> Res<T> {
+    if metodo == "registro.registrar" || metodo == "nucleo.definir_raiz" {
+        return com_acesso_interno(metodo, executar);
+    }
+    let _base = banco::reservar_acesso(matches!(metodo, "backup.fazer" | "backup.restaurar" | "banco.restaurar_de"))?;
+    com_acesso_interno(metodo, executar)
+}
+
+pub(crate) fn com_acesso_interno<T>(metodo: &str, executar: impl FnOnce() -> Res<T>) -> Res<T> {
     use crate::backup::{ACESSO, verificar_recuperacao};
     if metodo == "registro.registrar" {
         return executar();
     }
-    if matches!(metodo, "backup.restaurar" | "banco.restaurar_de" | "nucleo.definir_raiz") {
+    if metodo == "backup.fazer" {
+        return executar(); // O backup bloqueia gravações enquanto fotografa os dois bancos.
+    }
+    // Trocar a senha mestra regrava o banco inteiro: nada pode gravar no antigo enquanto isso.
+    if matches!(
+        metodo,
+        "backup.restaurar" | "banco.restaurar_de" | "nucleo.definir_raiz" | "chaves.trocar_senha_mestra"
+    ) {
         let _exclusivo = ACESSO.try_write().or_else(|e| match e {
             std::sync::TryLockError::Poisoned(p) => Ok(p.into_inner()),
             std::sync::TryLockError::WouldBlock => Err(Erro::runtime(
@@ -206,7 +232,7 @@ fn executar(metodo: &str, a: &Value, avisar: Avisar) -> Res<Value> {
 
         // ---- registro -------------------------------------------------------------- //
         "registro.registrar" => {
-            let nivel = match texto_ou(a, "nivel", "info") {
+            let nivel_de = |n: &str| match n {
                 "debug" => registro::Nivel::Debug,
                 "warning" => registro::Nivel::Warning,
                 "error" => registro::Nivel::Error,
@@ -219,6 +245,29 @@ fn executar(metodo: &str, a: &Value, avisar: Avisar) -> Res<Value> {
             {
                 return Err(Erro::valor("Categoria de registro inválida."));
             }
+            // Várias linhas de uma vez: a trilha da tela junta o que aconteceu em poucos
+            // instantes num pedido só (no modo cliente, cada pedido atravessa a rede).
+            if let Some(linhas) = a.get("linhas").and_then(Value::as_array) {
+                for linha in linhas.iter().take(LIMITE_LINHAS_POR_PEDIDO) {
+                    let msg = linha.get("msg").and_then(Value::as_str).unwrap_or_default();
+                    if msg.trim().is_empty() {
+                        continue;
+                    }
+                    let nivel = nivel_de(linha.get("nivel").and_then(Value::as_str).unwrap_or("info"));
+                    registro::registrar(nome, nivel, &msg.replace(['\r', '\n'], " "));
+                }
+                if linhas.len() > LIMITE_LINHAS_POR_PEDIDO {
+                    registro::aviso(
+                        nome,
+                        &format!(
+                            "{} linha(s) do mesmo pedido ficaram fora do log (limite de {LIMITE_LINHAS_POR_PEDIDO} por pedido).",
+                            linhas.len() - LIMITE_LINHAS_POR_PEDIDO
+                        ),
+                    );
+                }
+                return Ok(Value::Null);
+            }
+            let nivel = nivel_de(texto_ou(a, "nivel", "info"));
             registro::registrar(nome, nivel, &texto(a, "msg")?.replace(['\r', '\n'], " "));
             Ok(Value::Null)
         }
@@ -227,11 +276,21 @@ fn executar(metodo: &str, a: &Value, avisar: Avisar) -> Res<Value> {
             Ok(Value::Null)
         }
         "registro.situacao" => Ok(registro::situacao()),
-        "registro.configurar" => registro::configurar(
-            a.get("max_mb").and_then(Value::as_u64).unwrap_or(0),
-            a.get("dias").and_then(Value::as_u64).unwrap_or(0) as u32,
-            a.get("mascarar").and_then(Value::as_bool).unwrap_or(true),
-        ),
+        "registro.nivel" => Ok(registro::nivel_do_disco()),
+        "registro.configurar" => {
+            let nivel = match a.get("nivel").and_then(Value::as_str) {
+                None => None,
+                Some(n) => Some(
+                    registro::NivelLog::de(n).ok_or_else(|| Erro::valor("Nível do log inválido."))?,
+                ),
+            };
+            registro::configurar(
+                a.get("max_mb").and_then(Value::as_u64).unwrap_or(0),
+                a.get("dias").and_then(Value::as_u64).unwrap_or(0) as u32,
+                a.get("mascarar").and_then(Value::as_bool).unwrap_or(true),
+                nivel,
+            )
+        }
         "registro.exportar_suporte" => registro::exportar_suporte(
             Path::new(texto(a, "destino")?),
             a.get("dias").and_then(Value::as_u64).unwrap_or(30) as u32,

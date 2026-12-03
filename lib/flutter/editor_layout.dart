@@ -65,6 +65,13 @@ class AjusteLayout {
   bool? get italico => valores['italico'] as bool?;
   bool? get sublinhado => valores['sublinhado'] as bool?;
   Color? get cor => valores['cor'] is int ? Color(valores['cor']) : null;
+
+  /// Cor de fundo de botões, caixas, faixas e abas.
+  Color? get fundo => valores['fundo'] is int ? Color(valores['fundo']) : null;
+
+  /// Cor do ícone de um botão com rótulo.
+  Color? get corIcone =>
+      valores['corIcone'] is int ? Color(valores['corIcone']) : null;
   String? get texto => valores['texto'] as String?;
   bool get oculto => valores['oculto'] == true;
   double? get espaco => (valores['espaco'] as num?)?.toDouble();
@@ -207,20 +214,24 @@ class ControleLayout extends ChangeNotifier {
   IndiceFontes? fontes;
   OrigemElemento? origem;
   String? erroInicial;
-  void iniciar(String raiz) {
-    final projeto = kDebugMode
-        ? Platform.environment['NFSE_LAYOUT_PROJETO']
-        : null;
-    arquivo = File(
-      '${projeto ?? raiz}${Platform.pathSeparator}configs${Platform.pathSeparator}layout_visual.json',
-    );
-    fontes = IndiceFontes(
-      Directory(Platform.environment['NFSE_FONTE_PROJETO'] ?? projeto ?? raiz),
-    );
+  void iniciar(String raiz, {String? conteudo}) {
+    if (!kIsWeb) {
+      final projeto = kDebugMode
+          ? Platform.environment['NFSE_LAYOUT_PROJETO']
+          : null;
+      arquivo = File(
+        '${projeto ?? raiz}${Platform.pathSeparator}configs${Platform.pathSeparator}layout_visual.json',
+      );
+      fontes = IndiceFontes(
+        Directory(Platform.environment['NFSE_FONTE_PROJETO'] ?? projeto ?? raiz),
+      );
+    }
     try {
-      if (!arquivo!.existsSync()) return;
-      final dados =
-          jsonDecode(arquivo!.readAsStringSync()) as Map<String, dynamic>;
+      if (conteudo == null) {
+        if (arquivo?.existsSync() != true) return;
+        conteudo = arquivo!.readAsStringSync();
+      }
+      final dados = jsonDecode(conteudo) as Map<String, dynamic>;
       if (dados['versao'] != 1)
         throw const FormatException('Versão de layout desconhecida');
       final itens = dados['elementos'] as Map<String, dynamic>;
@@ -250,9 +261,11 @@ class ControleLayout extends ChangeNotifier {
           if (item[chave] != null && item[chave] is! bool)
             throw const FormatException('Estilo inválido');
         }
-        final cor = item['cor'];
-        if (cor != null && (cor is! int || cor < 0 || cor > 0xFFFFFFFF))
-          throw const FormatException('Cor inválida');
+        for (final chave in ['cor', 'fundo', 'corIcone']) {
+          final cor = item[chave];
+          if (cor != null && (cor is! int || cor < 0 || cor > 0xFFFFFFFF))
+            throw FormatException('Cor inválida em ${entrada.key}');
+        }
         final ordem = item['ordem'];
         if (ordem != null &&
             (ordem is! List ||
@@ -1006,9 +1019,15 @@ class ElementoLayoutGenerico extends StatelessWidget {
 }
 
 class EditorLayout extends StatefulWidget {
-  const EditorLayout({super.key, required this.raiz, required this.child});
+  const EditorLayout({
+    super.key,
+    required this.raiz,
+    required this.child,
+    this.conteudo,
+  });
   final String raiz;
   final Widget child;
+  final String? conteudo;
   @override
   State<EditorLayout> createState() => _EditorLayoutState();
 }
@@ -1055,7 +1074,7 @@ class _EditorLayoutState extends State<EditorLayout> {
   @override
   void initState() {
     super.initState();
-    controle.iniciar(widget.raiz);
+    controle.iniciar(widget.raiz, conteudo: widget.conteudo);
   }
 
   @override
@@ -1085,6 +1104,99 @@ class _EditorLayoutState extends State<EditorLayout> {
             numero <= 4000)
           controle.mudar(chave, numero);
       },
+    );
+  }
+
+  /// O elemento selecionado tem texto próprio (fonte, negrito, cor da fonte).
+  bool get _temFonte => ![
+    'grupo',
+    'janela',
+    'espaco',
+    'icone',
+    'caixa',
+  ].contains(controle.propriedades['tipo']);
+
+  /// Cores prontas para escolher com um clique (as da marca e as dos avisos do programa).
+  static const _paleta = <(String, int)>[
+    ('Preto', 0xFF000000),
+    ('Branco', 0xFFFFFFFF),
+    ('Cinza', 0xFF757575),
+    ('Cinza claro', 0xFFEEEEEE),
+    ('Vermelho', 0xFFD32F2F),
+    ('Rosa claro', 0xFFFCE4EC),
+    ('Laranja da marca', 0xFFF97316),
+    ('Laranja escuro', 0xFFE65100),
+    ('Laranja claro', 0xFFFFE9D6),
+    ('Âmbar', 0xFFFFB300),
+    ('Verde', 0xFF2E7D32),
+    ('Verde claro', 0xFFE3F4E6),
+    ('Azul', 0xFF1565C0),
+    ('Azul do modo cliente', 0xFF1555A0),
+    ('Azul claro', 0xFFE3EAFB),
+    ('Roxo', 0xFF6A1B9A),
+  ];
+
+  /// Campo #RRGGBB e paleta para uma propriedade de cor ([chave]: cor, fundo, corIcone).
+  Widget entradaCor(String chave, String rotulo) {
+    final atual = controle.atual(chave);
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      spacing: 8,
+      children: [
+        EntradaLayout(
+          key: ValueKey(
+            '${controle.selecionado}:${controle.restauracoes}:$chave',
+          ),
+          valor: atual is int
+              ? '#${atual.toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}'
+              : '',
+          rotulo: '$rotulo (#RRGGBB)',
+          onChanged: (s) {
+            final hex = s.trim().replaceFirst('#', '');
+            if (hex.isEmpty) {
+              controle.mudar(chave, null);
+              return;
+            }
+            if (RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(hex))
+              controle.mudar(chave, 0xFF000000 | int.parse(hex, radix: 16));
+          },
+        ),
+        Wrap(
+          spacing: 6,
+          runSpacing: 6,
+          children: [
+            for (final (nome, cor) in _paleta)
+              Tooltip(
+                message: nome,
+                child: InkWell(
+                  customBorder: const CircleBorder(),
+                  onTap: () => controle.mudar(chave, cor),
+                  child: Container(
+                    width: 24,
+                    height: 24,
+                    decoration: BoxDecoration(
+                      color: Color(cor),
+                      border: Border.all(color: Colors.grey),
+                      shape: BoxShape.circle,
+                    ),
+                  ),
+                ),
+              ),
+            Tooltip(
+              message: 'Voltar à cor padrão da tela',
+              child: InkWell(
+                customBorder: const CircleBorder(),
+                onTap: () => controle.mudar(chave, null),
+                child: const SizedBox(
+                  width: 24,
+                  height: 24,
+                  child: Icon(Icons.format_color_reset, size: 20),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
@@ -1223,11 +1335,9 @@ class _EditorLayoutState extends State<EditorLayout> {
                     ),
                   ),
                 ],
-                if (![
-                  'grupo',
-                  'janela',
-                  'espaco',
-                ].contains(controle.propriedades['tipo'])) ...[
+                if (controle.propriedades['tipo'] == 'icone')
+                  medida('tamanhoFonte', 'Tamanho do ícone (pontos)'),
+                if (_temFonte) ...[
                   medida('tamanhoFonte', 'Tamanho da fonte (pontos)'),
                   EntradaLayout(
                     key: ValueKey(
@@ -1310,11 +1420,7 @@ class _EditorLayoutState extends State<EditorLayout> {
                   ),
                 if (controle.propriedades.containsKey('espacoLinhas'))
                   medida('espacoLinhas', 'Espaço entre linhas (pontos)'),
-                if (![
-                  'grupo',
-                  'janela',
-                  'espaco',
-                ].contains(controle.propriedades['tipo'])) ...[
+                if (_temFonte) ...[
                   CheckboxListTile(
                     contentPadding: EdgeInsets.zero,
                     title: const Text('Negrito'),
@@ -1331,56 +1437,19 @@ class _EditorLayoutState extends State<EditorLayout> {
                       value: controle.atual(chave) == true,
                       onChanged: (v) => controle.mudar(chave, v),
                     ),
-                  EntradaLayout(
-                    key: ValueKey(
-                      '${controle.selecionado}:${controle.restauracoes}:cor',
-                    ),
-                    valor:
-                        '#${((controle.atual('cor') as int?) ?? 0xFF000000).toRadixString(16).padLeft(8, '0').substring(2).toUpperCase()}',
-                    rotulo: 'Cor da fonte (#RRGGBB)',
-                    onChanged: (s) {
-                      final hex = s.trim().replaceFirst('#', '');
-                      if (hex.isEmpty) {
-                        controle.mudar('cor', null);
-                        return;
-                      }
-                      if (RegExp(r'^[0-9a-fA-F]{6}$').hasMatch(hex))
-                        controle.mudar(
-                          'cor',
-                          0xFF000000 | int.parse(hex, radix: 16),
-                        );
-                    },
-                  ),
-                  Wrap(
-                    spacing: 8,
-                    runSpacing: 8,
-                    children: [
-                      for (final (nome, cor) in [
-                        ('Preto', 0xFF000000),
-                        ('Branco', 0xFFFFFFFF),
-                        ('Vermelho', 0xFFF44336),
-                        ('Azul', 0xFF2196F3),
-                        ('Verde', 0xFF4CAF50),
-                        ('Cinza', 0xFF757575),
-                      ])
-                        Tooltip(
-                          message: nome,
-                          child: InkWell(
-                            onTap: () => controle.mudar('cor', cor),
-                            child: Container(
-                              width: 28,
-                              height: 28,
-                              decoration: BoxDecoration(
-                                color: Color(cor),
-                                border: Border.all(color: Colors.grey),
-                                shape: BoxShape.circle,
-                              ),
-                            ),
-                          ),
-                        ),
-                    ],
+                  entradaCor(
+                    'cor',
+                    controle.propriedades['tipo'] == 'abas'
+                        ? 'Cor da aba aberta'
+                        : 'Cor da fonte',
                   ),
                 ],
+                if (controle.propriedades['tipo'] == 'icone')
+                  entradaCor('cor', 'Cor do ícone'),
+                if (controle.propriedades.containsKey('corIcone'))
+                  entradaCor('corIcone', 'Cor do ícone'),
+                if (controle.propriedades.containsKey('fundo'))
+                  entradaCor('fundo', 'Cor de fundo'),
                 OutlinedButton.icon(
                   onPressed: () {
                     controle.restaurar();

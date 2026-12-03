@@ -512,22 +512,19 @@ pub fn trocar_senha_mestra(nova: &str) -> Res<()> {
     }
     let sal = aleatorio(16);
     let chave = chave_da_mestra(nova, &sal)?;
-    let destino = PathBuf::from(format!("{}.novo", banco::caminho_db().display()));
     let _g = TRAVA.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let troca = (|| -> Res<()> {
+    // O banco novo e o dados.key dele trocam de lugar juntos, pelo diário da restauração: uma
+    // queda no meio volta aos dois antigos (a senha mestra antiga continua valendo).
+    crate::backup::trocar_dados_e_acesso(|destino, acesso| {
         {
             let con = banco::conn()?;
-            exportar(&con, &destino, &chave, &sal)?;
+            exportar(&con, destino, &chave, &sal)?;
         }
-        conferir_copia(&destino, &chave, &sal)?;
-        {
-            let mut con = banco::abrir(&destino, &chave, &sal)?;
-            reembrulhar(&mut con, &chave)?;
-        }
-        banco::substituir_banco(&destino)
-    })();
-    let _ = fs::remove_file(&destino);
-    troca?;
+        conferir_copia(destino, &chave, &sal)?;
+        let mut con = banco::abrir(destino, &chave, &sal)?;
+        reembrulhar(&mut con, &chave)?;
+        preparar_arquivo_acesso(&con, acesso)
+    })?;
     if !banco::destrancar(&chave) {
         return Err(Erro::os("O banco regravado não abriu com a nova chave."));
     }

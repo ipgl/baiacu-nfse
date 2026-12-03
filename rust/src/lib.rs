@@ -45,6 +45,7 @@ pub mod lotes;
 pub mod leitor_pdf;
 pub mod pdf;
 pub mod planilha;
+pub(crate) mod preferencias_locais;
 pub mod pyfmt;
 pub mod qr_danfse;
 pub mod rede;
@@ -54,6 +55,20 @@ pub mod registros;
 pub mod relatorio_pdf;
 pub mod resumo_dps;
 pub mod segredos;
+#[cfg(feature = "servidor")]
+pub mod servidor;
+#[cfg(feature = "servidor")]
+pub mod servidor_computadores;
+#[cfg(feature = "servidor")]
+pub mod servidor_postgres;
+#[cfg(feature = "servidor")]
+pub mod servidor_operacoes;
+#[cfg(feature = "servidor")]
+pub mod servidor_regras;
+#[cfg(feature = "servidor")]
+pub mod servidor_painel;
+#[cfg(feature = "servidor")]
+mod servidor_sessoes;
 pub mod texto;
 pub mod usuarios;
 pub mod permissoes;

@@ -1411,6 +1411,19 @@ pub fn interpretar_resposta(corpo: &[u8]) -> Res<(String, Vec<Value>, Vec<String
     Ok((so_az09(&status), itens, mensagens))
 }
 
+/// Endereço do ADN do ambiente: `adn_base_url` em endpoints.ini [ambiente_N] ou, sem ele, o
+/// endereço oficial. É o mesmo arquivo de onde a emissão lê a SEFIN.
+fn base_adn(amb: &str) -> String {
+    let oficial = format!("https://{}", host(amb).unwrap_or(""));
+    let arquivo = caminhos::recurso(&["configs"]).join("endpoints.ini");
+    crate::ini::Ini::de_arquivo(&arquivo, false)
+        .map(|ini| ini.val(&format!("ambiente_{amb}"), "adn_base_url", ""))
+        .ok()
+        .map(|base| base.trim().trim_end_matches('/').to_string())
+        .filter(|base| !base.is_empty())
+        .unwrap_or(oficial)
+}
+
 pub fn url_dfe(amb: &str, nsu: i64, dono: &str) -> String {
     let dono = so_doc(dono);
     let consulta = if dono.chars().count() == 14 {
@@ -1418,10 +1431,7 @@ pub fn url_dfe(amb: &str, nsu: i64, dono: &str) -> String {
     } else {
         String::new()
     };
-    format!(
-        "https://{}/contribuintes/DFe/{nsu}?lote=true{consulta}",
-        host(amb).unwrap_or("")
-    )
+    format!("{}/contribuintes/DFe/{nsu}?lote=true{consulta}", base_adn(amb))
 }
 
 /// Uma resposta do ADN: (status HTTP, cabeçalhos, corpo).
@@ -2085,11 +2095,20 @@ pub fn marcar_automatica(quando: Option<i64>) {
 
 /// Executa a rodada configurada para toda a instalação, com alvos escolhidos pelo núcleo.
 pub(crate) fn sincronizar_automatica(acompanhar: &Acompanhar<'_>) -> Res<Value> {
+    sincronizar_automatica_com(config(), acompanhar, |_| {})
+}
+
+/// A rodada automática com a configuração dada (no servidor, a das regras do painel).
+/// `antes` recebe os pares que vão ser consultados, antes da primeira consulta.
+pub(crate) fn sincronizar_automatica_com(
+    mut cfg: Config,
+    acompanhar: &Acompanhar<'_>,
+    antes: impl FnOnce(&[(String, String)]),
+) -> Res<Value> {
     static RODADA: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let Ok(_rodada) = RODADA.try_lock() else {
         return Ok(json!({"rodou": false}));
     };
-    let mut cfg = config();
     let ultima = ultima_automatica();
     if !cfg.automatica || (epoca() as f64) < ultima + cfg.intervalo as f64 * 60.0 {
         return Ok(json!({"rodou": false, "ultima": ultima}));
@@ -2108,6 +2127,7 @@ pub(crate) fn sincronizar_automatica(acompanhar: &Acompanhar<'_>) -> Res<Value> 
         marcar_automatica(None);
         return Ok(json!({"rodou": false, "ultima": ultima_automatica()}));
     }
+    antes(&pares);
     let resultado = sincronizar_varios(&pares, None, acompanhar, false)?;
     let sem_rede = resultado["sem_rede"].as_str().is_some_and(|s| !s.is_empty());
     let cancelado = resultado["cancelado"] == true;
@@ -2420,7 +2440,19 @@ pub(crate) fn preparar_restauracao(arquivo: &Path, chave_dele: &[u8], chave_loca
         let con = ligar(chave_dele, arquivo)?;
         con.execute_batch(&format!("PRAGMA rekey = \"x'{}'\";", hex::encode(chave_local)))?;
     }
-    drop(ligar(chave_local, arquivo)?);
+    {
+        // O banco do backup é uma foto do passado: notas emitidas depois dele ainda não estão
+        // aqui. Até a próxima sincronização, nenhum prestador conta como "em dia" (a conferência
+        // da numeração depende disso para não devolver número que a SEFIN já usou).
+        let con = ligar(chave_local, arquivo)?;
+        let tem_cursor: bool = con.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='cursor')",
+            [], |r| r.get(0),
+        )?;
+        if tem_cursor {
+            con.execute("UPDATE cursor SET em_dia = 0", [])?;
+        }
+    }
     std::fs::OpenOptions::new().write(true).open(arquivo)?.sync_all()?;
     // Resolve um possível diário antigo antes de trocar arquivos. Um banco ilegível pode
     // ser substituído desde que não tenha um diário pendente ao lado (verificado pelo backup).
@@ -3077,6 +3109,27 @@ fn nota_por_chave_em(con: &Connection, dono: &str, chave: &str) -> Res<Option<No
         .optional()?)
 }
 
+/// As notas do dono com estas chaves que estão no Cofre, numa conexão e numa consulta preparada
+/// (o registro de um lote pode ter centenas de notas).
+pub(crate) fn notas_por_chaves(dono: &str, chaves: &[&str]) -> Res<HashMap<String, Nota>> {
+    let mut saida = HashMap::new();
+    if chaves.is_empty() || !existe() {
+        return Ok(saida);
+    }
+    let con = conn()?;
+    let mut st = con.prepare(&format!(
+        "SELECT {} FROM nota WHERE dono=?1 AND chave=?2",
+        COLUNAS.join(", ")
+    ))?;
+    let dono = so_doc(dono);
+    for chave in chaves {
+        if let Some(nota) = st.query_row(params![dono, chave], nota_da_linha).optional()? {
+            saida.insert((*chave).to_owned(), nota);
+        }
+    }
+    Ok(saida)
+}
+
 /// Abertura pela tela: uma conexão, XML sempre conferido e PDF já gerado reutilizado
 /// somente se o XML/estado e os bytes do arquivo continuarem os mesmos.
 pub fn danfse_para_abrir(dono: &str, chave: &str) -> Res<PathBuf> {
@@ -3169,6 +3222,18 @@ impl LeitorXml {
     pub(crate) fn nota(&self, dono: &str, chave: &str) -> Res<Option<Nota>> {
         self.conferir_sessao()?;
         nota_por_chave_em(&self.con, dono, chave)
+    }
+
+    /// (id, chave) das notas emitidas pelo dono no ambiente.
+    pub(crate) fn emitidas(&self, dono: &str, amb: &str) -> Res<Vec<(i64, String)>> {
+        self.conferir_sessao()?;
+        let mut st = self
+            .con
+            .prepare("SELECT id, chave FROM nota WHERE dono=?1 AND amb=?2 AND papel=?3")?;
+        let linhas = st
+            .query_map(params![so_doc(dono), amb, PAPEL_EMITIDA], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<Result<_, _>>()?;
+        Ok(linhas)
     }
 
     pub(crate) fn xml_disponivel(&self, nota_id: i64) -> Res<Option<Vec<u8>>> {

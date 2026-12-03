@@ -29,6 +29,28 @@ constexpr const wchar_t kGetPreferredBrightnessRegValue[] = L"AppsUseLightTheme"
 // The number of Win32Window objects that currently exist.
 static int g_active_window_count = 0;
 
+/// O painel do Baiacu NFS-e Server (instalado ou aberto com --baiacu-painel-servidor) usa o
+/// icone do baiacu com a coroa.
+int IconeDaJanela() {
+  if (wcsstr(GetCommandLineW(), L"--baiacu-painel-servidor") != nullptr) {
+    return IDI_SERVIDOR_ICON;
+  }
+  wchar_t caminho[MAX_PATH];
+  const DWORD tamanho = GetModuleFileNameW(nullptr, caminho, MAX_PATH);
+  if (tamanho == 0 || tamanho >= MAX_PATH) {
+    return IDI_APP_ICON;
+  }
+  wchar_t* barra = wcsrchr(caminho, L'\\');
+  if (barra == nullptr ||
+      wcscpy_s(barra + 1, MAX_PATH - (barra + 1 - caminho),
+               L"painel-servidor.marker") != 0) {
+    return IDI_APP_ICON;
+  }
+  return GetFileAttributesW(caminho) != INVALID_FILE_ATTRIBUTES
+             ? IDI_SERVIDOR_ICON
+             : IDI_APP_ICON;
+}
+
 using EnableNonClientDpiScaling = BOOL __stdcall(HWND hwnd);
 
 // Scale helper to convert logical scaler values to physical using passed in
@@ -96,7 +118,7 @@ const wchar_t* WindowClassRegistrar::GetWindowClass() {
     window_class.cbWndExtra = 0;
     window_class.hInstance = GetModuleHandle(nullptr);
     window_class.hIcon =
-        LoadIcon(window_class.hInstance, MAKEINTRESOURCE(IDI_APP_ICON));
+        LoadIcon(window_class.hInstance, MAKEINTRESOURCE(IconeDaJanela()));
     window_class.hbrBackground = 0;
     window_class.lpszMenuName = nullptr;
     window_class.lpfnWndProc = Win32Window::WndProc;

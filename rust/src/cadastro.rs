@@ -92,6 +92,10 @@ fn valor_explicito(ini: &Ini, secao: &str, opcao: &str) -> String {
 }
 
 fn gravar_secoes(caminho: &str, secoes: &Secoes) -> Res<()> {
+    banco::save_ini(caminho, &ini_de_secoes(secoes)?)
+}
+
+pub(crate) fn ini_de_secoes(secoes: &Secoes) -> Res<Ini> {
     let mut ini = Ini::novo();
     for (secao, opcoes) in secoes {
         ini.adicionar_secao(secao)?;
@@ -99,7 +103,7 @@ fn gravar_secoes(caminho: &str, secoes: &Secoes) -> Res<()> {
             ini.definir(secao, opcao, valor)?;
         }
     }
-    banco::save_ini(caminho, &ini)
+    Ok(ini)
 }
 
 /// Penúltimo pedaço de uma chave ("…/tomador/123/config_tomador.ini" -> "123").
@@ -140,6 +144,18 @@ fn exibicao(nome_exib: &str, x_nome: &str, documento: &str) -> String {
         },
         format_documento(documento)
     )
+}
+
+/// Nome de um prestador para exibição (o personalizado, se houver, ou a razão social).
+#[cfg(feature = "servidor")]
+pub(crate) fn nome_prestador(documento: &str) -> Res<String> {
+    let cfg = ler(&config_prestador_file(documento))?;
+    let nome_exib = cfg.val("prest", "xNomeExib", "");
+    Ok(if aparar(&nome_exib).is_empty() {
+        cfg.val("prest", "xNome", "")
+    } else {
+        aparar(&nome_exib).to_string()
+    })
 }
 
 pub fn list_prestadores() -> Res<Vec<PrestadorInfo>> {
@@ -1050,15 +1066,17 @@ pub struct TomadorInfo {
 /// Clientes CADASTRADOS, em ordem de nome. Excluir um cliente remove o cadastro (some daqui),
 /// mas as notas já emitidas para ele continuam no banco de notas.
 pub fn list_tomadores(prestador: &str) -> Res<Vec<TomadorInfo>> {
+    list_tomadores_em(&banco::conn()?, prestador)
+}
+
+pub(crate) fn list_tomadores_em(
+    con: &rusqlite::Connection,
+    prestador: &str,
+) -> Res<Vec<TomadorInfo>> {
     let base = format!("{}/tomador", prestador_dir(prestador));
-    let nomes = banco::read_option_many(&base, "config_tomador.ini", "toma", "xNome")?;
     let mut out = Vec::new();
-    for chave in banco::list_keys(&base, "config_tomador.ini")? {
-        let x_nome = nomes
-            .iter()
-            .find(|(k, _)| *k == chave)
-            .map(|(_, v)| aparar(v).to_string())
-            .unwrap_or_default();
+    for (chave, nome) in banco::listar_com_opcao(con, &base, "config_tomador.ini", "toma", "xNome")? {
+        let x_nome = aparar(&nome).to_string();
         let documento = pasta_de(&chave);
         let display = format!(
             "{} — {}",
@@ -1126,9 +1144,19 @@ pub fn contatos_tomadores(prestador: &str) -> Res<Vec<(String, String, String)>>
 /// emitidas para ele permanecem no banco de notas.
 pub fn delete_tomador(prestador: &str, tomador: &str) -> Res<()> {
     let doc = only_doc(tomador);
-    banco::delete_ini(&config_tomador_file(prestador, &doc))?;
-    banco::delete_prefix(&servicos_dir(prestador, &doc))?;
-    set_tomador_grupo(prestador, &doc, "")
+    if doc.is_empty() {
+        return Err(Erro::valor("Informe o documento do tomador."));
+    }
+    let mut con = banco::conn()?;
+    let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    conferir_tomador_sem_emissao(&tx, prestador, &doc)?;
+    banco::delete_prefix_em(&tx, &tomador_dir(prestador, &doc))?;
+    tx.execute(
+        "DELETE FROM config WHERE arquivo=?1 AND secao='membros' AND opcao=?2",
+        rusqlite::params![crate::caminhos::chave_logica(&grupos_file(prestador)), doc],
+    )?;
+    tx.commit()?;
+    Ok(())
 }
 
 /// O cliente tem cadastro?
@@ -1140,6 +1168,92 @@ pub fn get_tomador_form(prestador: &str, tomador: &str) -> Res<TomadorForm> {
     Ok(TomadorForm::from_config(&ler(&config_tomador_file(
         prestador, tomador,
     ))?))
+}
+
+pub(crate) fn tomador_versionado(
+    prestador: &str,
+    tomador: &str,
+) -> Res<Option<(TomadorForm, String)>> {
+    let caminho = config_tomador_file(prestador, &only_doc(tomador));
+    Ok(banco::ler_tomador_versionado(&caminho)?
+        .map(|(ini, revisao)| (TomadorForm::from_config(&ini), revisao)))
+}
+
+pub(crate) fn salvar_dados_tomador(
+    prestador: &str,
+    form: &TomadorForm,
+    anterior: Option<&str>,
+    revisao: Option<&str>,
+    grupo: Option<&str>,
+) -> Res<String> {
+    let erros = form.validate();
+    if !erros.is_empty() {
+        return Err(lista_de_erros("Cadastro inválido", &erros));
+    }
+    let documento = only_doc(&form.documento);
+    let anterior = anterior.map(only_doc).filter(|doc| !doc.is_empty());
+    let ini = ini_de_secoes(&form.to_sections())?;
+    let chave = |doc| crate::caminhos::chave_logica(&config_tomador_file(prestador, doc));
+    let mut con = banco::conn()?;
+    let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    let mut esperada = revisao.map(str::to_owned);
+    if let Some(anterior) = anterior.as_deref().filter(|doc| *doc != documento) {
+        banco::conferir_revisao_tomador(&tx, &chave(anterior), revisao)?;
+        if revisao.is_none() {
+            return Err(Erro::valor("Abra o cadastro antes de alterar o documento."));
+        }
+        mover_tomador_em(&tx, prestador, anterior, &documento)?;
+        esperada = banco::revisao_tomador(&tx, &chave(&documento))?;
+    }
+    let nova = banco::gravar_tomador_em(&tx, &chave(&documento), &ini, esperada.as_deref())?;
+    if let Some(grupo) = grupo {
+        alterar_grupos_em(&tx, prestador, |ini| mudar_grupo(ini, &documento, grupo))?;
+    }
+    tx.commit()?;
+    Ok(nova)
+}
+
+#[cfg(feature = "servidor")]
+pub(crate) fn salvar_tomador_versionado(
+    prestador: &str,
+    form: &TomadorForm,
+    revisao: Option<&str>,
+    autorizar: impl FnOnce(&rusqlite::Connection) -> Res<()>,
+) -> Res<String> {
+    let erros = form.validate();
+    if !erros.is_empty() {
+        return Err(lista_de_erros("Cadastro inválido", &erros));
+    }
+    let caminho = config_tomador_file(prestador, &only_doc(&form.documento));
+    banco::gravar_tomador_versionado(&caminho, &ini_de_secoes(&form.to_sections())?, revisao, autorizar)
+}
+
+pub(crate) fn excluir_tomador_versionado(
+    prestador: &str, tomador: &str, revisao: &str,
+    autorizar: impl FnOnce(&rusqlite::Connection) -> Res<()>,
+) -> Res<()> {
+    let documento = only_doc(tomador);
+    if documento.is_empty() {
+        return Err(Erro::valor("Informe o documento do tomador."));
+    }
+    banco::excluir_tomador_versionado(
+        &config_tomador_file(prestador, &documento),
+        &tomador_dir(prestador, &documento),
+        &grupos_file(prestador),
+        &documento,
+        revisao,
+        |con| {
+            autorizar(con)?;
+            conferir_tomador_sem_emissao(con, prestador, &documento)
+        },
+    )
+}
+
+fn conferir_tomador_sem_emissao(con: &rusqlite::Connection, prestador: &str, documento: &str) -> Res<()> {
+    if crate::emissao::tomador_em_emissao(con, prestador, documento)? {
+        return Err(Erro::novo("TomadorEmEmissao", "Este tomador tem emissão em andamento. Confira a fila e as execuções em Lotes."));
+    }
+    Ok(())
 }
 
 /// Cria/atualiza o cadastro do cliente (só identidade). Devolve a chave gravada.
@@ -2979,6 +3093,9 @@ pub fn delete_prestador(documento: &str) -> Res<()> {
     {
         let con = banco::conn()?;
         con.execute("DELETE FROM pendente WHERE prestador=?1", [&doc])?;
+        con.execute("DELETE FROM emissao_operacao WHERE prestador=?1", [&doc])?;
+        con.execute("DELETE FROM lote_reserva WHERE prestador=?1", [&doc])?;
+        con.execute("DELETE FROM dps_numero_livre WHERE prestador=?1", [&doc])?;
         con.execute(
             "DELETE FROM meta WHERE chave LIKE 'ui.ultimo\\_prestador.%' ESCAPE '\\' AND valor=?1",
             [&doc],
@@ -3028,7 +3145,7 @@ pub fn get_serie(prestador: &str, ambiente: &str) -> Res<String> {
 }
 
 /// TSSerieDPS do XSD v1.01: de 1 a 5 dígitos, até 89999.
-fn serie_valida(s: &str) -> bool {
+pub(crate) fn serie_valida(s: &str) -> bool {
     let b = s.as_bytes();
     b.iter().all(u8::is_ascii_digit)
         && ((1..=4).contains(&b.len()) || (b.len() == 5 && b[0] <= b'8'))
@@ -3054,17 +3171,172 @@ pub fn get_last_dps(prestador: &str, ambiente: Option<&str>) -> Res<i64> {
     Ok(banco::get_contador(&last_dps_file(prestador, ambiente))?.unwrap_or(0))
 }
 
-/// Próximo número de DPS que será emitido no ambiente (último + 1).
+/// Próximo número de DPS que será emitido no ambiente: o menor número devolvido, se houver, ou
+/// o último reservado + 1.
 pub fn get_proximo_dps(prestador: &str, ambiente: Option<&str>) -> Res<i64> {
-    Ok(get_last_dps(prestador, ambiente)? + 1)
+    let ambiente = ambiente.unwrap_or(AMBIENTE_PRODUCAO);
+    proximo_dps_em(&banco::conn()?, prestador, ambiente)
+}
+
+pub(crate) fn proximo_dps_em(con: &rusqlite::Connection, prestador: &str, ambiente: &str) -> Res<i64> {
+    let serie = serie_em(con, prestador, ambiente)?;
+    if let Some(livre) = menor_dps_livre_em(con, prestador, ambiente, serie)? {
+        return Ok(livre);
+    }
+    banco::get_contador_em(con, &last_dps_file(prestador, Some(ambiente)))?
+        .unwrap_or(0)
+        .checked_add(1)
+        .ok_or_else(|| Erro::valor("O contador de DPS atingiu o limite."))
+}
+
+/// A série em uso no ambiente, como número ("00001" = 1), lida na conexão dada.
+pub(crate) fn serie_em(con: &rusqlite::Connection, prestador: &str, ambiente: &str) -> Res<i64> {
+    let mut serie = banco::carregar_ini(con, &caminhos::chave_logica(&numeracao_file(prestador)))?
+        .val(ambiente, "serie", "");
+    if serie.trim().is_empty() {
+        serie = banco::carregar_ini(con, &caminhos::chave_logica(&config_prestador_file(prestador)))?
+            .val("dps", "serie", "00001");
+    }
+    numero_da_serie(&serie)
+}
+
+pub(crate) fn numero_da_serie(serie: &str) -> Res<i64> {
+    serie.trim().parse::<i64>().map_err(|_| Erro::valor(format!("Série de DPS inválida: {serie}.")))
+}
+
+// ------------------------------------------------------------------------------- //
+// Números de DPS devolvidos
+// ------------------------------------------------------------------------------- //
+// O número entra no XML assinado, então é reservado antes do envio. Ele só fica gasto quando a
+// DPS PODE ter chegado à SEFIN (aceita, ou com o resultado ainda incerto). Quando se sabe que a
+// SEFIN não processou a DPS (recusa 4xx, o pedido nem saiu do computador, ou a consulta à SEFIN
+// confirmou que ela não existe), o número volta: se é o último reservado, o contador recua; se
+// outra DPS já pegou um número maior, ele fica em dps_numero_livre e é o próximo a ser usado.
+// Para a SEFIN a DPS é única por série e número: o número devolvido fica preso à série em que se
+// sabe que ele está livre e só é usado de novo nela. O contador continua um só por ambiente.
+
+/// Abaixo do piso, números devolvidos não voltam: o usuário pulou a numeração de propósito.
+fn piso_dps_file(prestador: &str, ambiente: &str) -> String {
+    format!("{}#piso", last_dps_file(prestador, Some(ambiente)))
+}
+
+pub(crate) fn menor_dps_livre_em(
+    con: &rusqlite::Connection, prestador: &str, ambiente: &str, serie: i64,
+) -> Res<Option<i64>> {
+    let piso = banco::get_contador_em(con, &piso_dps_file(prestador, ambiente))?.unwrap_or(0);
+    Ok(con.query_row(
+        "SELECT min(numero) FROM dps_numero_livre
+         WHERE prestador=?1 AND ambiente=?2 AND serie=?3 AND numero>=?4",
+        rusqlite::params![prestador, ambiente, serie, piso],
+        |r| r.get::<_, Option<i64>>(0),
+    )?)
+}
+
+/// Tira o número da lista de devolvidos, se estiver lá (a DPS que o usa está sendo reservada).
+pub(crate) fn consumir_dps_livre_em(
+    con: &rusqlite::Connection, prestador: &str, ambiente: &str, serie: i64, numero: i64,
+) -> Res<bool> {
+    Ok(con.execute(
+        "DELETE FROM dps_numero_livre WHERE prestador=?1 AND ambiente=?2 AND serie=?3 AND numero=?4",
+        rusqlite::params![prestador, ambiente, serie, numero],
+    )? == 1)
+}
+
+/// Devolve o número de uma DPS que a SEFIN certamente não processou. Chamada na mesma transação
+/// que tira a DPS da fila, uma vez por DPS.
+pub(crate) fn devolver_dps_em(
+    con: &rusqlite::Connection, prestador: &str, ambiente: &str, serie: i64, numero: i64,
+) -> Res<()> {
+    let caminho = last_dps_file(prestador, Some(ambiente));
+    let atual = banco::get_contador_em(con, &caminho)?.unwrap_or(0);
+    let piso = banco::get_contador_em(con, &piso_dps_file(prestador, ambiente))?.unwrap_or(0);
+    if numero < 1 || numero > atual || numero < piso {
+        return Ok(());
+    }
+    if numero < atual {
+        con.execute(
+            "INSERT OR IGNORE INTO dps_numero_livre (prestador, ambiente, serie, numero) VALUES (?1, ?2, ?3, ?4)",
+            rusqlite::params![prestador, ambiente, serie, numero],
+        )?;
+        return Ok(());
+    }
+    // Era o último reservado: o contador recua, levando junto os devolvidos da mesma série logo
+    // abaixo dele.
+    let mut ultimo = numero - 1;
+    while ultimo >= 1 && consumir_dps_livre_em(con, prestador, ambiente, serie, ultimo)? {
+        ultimo -= 1;
+    }
+    banco::set_contador_em(con, &caminho, ultimo)
 }
 
 /// Define o próximo nº de DPS do ambiente (grava último = próximo - 1).
 pub fn set_proximo_dps(prestador: &str, ambiente: &str, proximo: i64) -> Res<()> {
-    if proximo < 1 {
-        return Err(Erro::valor("O próximo nº de DPS deve ser >= 1."));
+    let mut con = banco::conn()?;
+    let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    ajustar_contador(&tx, prestador, ambiente, proximo, None)?;
+    tx.commit()?;
+    Ok(())
+}
+
+fn ajustar_contador(
+    con: &rusqlite::Connection, prestador: &str, ambiente: &str, proximo: i64, visto: Option<i64>,
+) -> Res<()> {
+    if ambiente_rotulo(ambiente).is_none() {
+        return Err(Erro::valor("Ambiente de emissão inválido."));
     }
-    banco::set_contador(&last_dps_file(prestador, Some(ambiente)), proximo - 1)
+    if !(1..=999_999_999_999_999).contains(&proximo) {
+        return Err(Erro::valor("O próximo número de DPS deve ter de 1 a 15 dígitos e ser maior que zero."));
+    }
+    let exibido = proximo_dps_em(con, prestador, ambiente)?;
+    // A tela grava série e número juntos: o mesmo número que ela mostrou não é uma mudança.
+    if proximo == exibido {
+        return Ok(());
+    }
+    let caminho = last_dps_file(prestador, Some(ambiente));
+    let atual = banco::get_contador_em(con, &caminho)?.unwrap_or(0);
+    // Outra emissão pode ter usado números enquanto a tela estava aberta: um número à frente do
+    // último reservado continua valendo; só voltar para trás é recusado.
+    if proximo - 1 < atual {
+        let mensagem = format!(
+            "O próximo número não pode ser menor que {}: os anteriores já foram usados ou reservados.",
+            atual + 1
+        );
+        return Err(if visto.is_some_and(|visto| visto != exibido) {
+            Erro::novo("ConflitoDeRevisao", mensagem)
+        } else {
+            Erro::valor(mensagem)
+        });
+    }
+    // Pular a numeração é escolha do usuário: os números devolvidos abaixo dela não voltam.
+    con.execute(
+        "DELETE FROM dps_numero_livre WHERE prestador=?1 AND ambiente=?2",
+        rusqlite::params![prestador, ambiente],
+    )?;
+    banco::set_contador_em(con, &piso_dps_file(prestador, ambiente), proximo)?;
+    banco::set_contador_em(con, &caminho, proximo - 1)
+}
+
+pub(crate) fn salvar_numeracao(
+    prestador: &str, ambiente: &str, serie: &str, proximo: i64, visto: i64,
+) -> Res<()> {
+    let serie = aparar(serie);
+    if !serie_valida(serie) {
+        return Err(Erro::valor("Série inválida. Use 1 a 5 dígitos e o valor máximo 89999."));
+    }
+    let mut con = banco::conn()?;
+    let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    ajustar_contador(&tx, prestador, ambiente, proximo, Some(visto))?;
+    let serie_chave = caminhos::chave_logica(&numeracao_file(prestador));
+    let mut numeracao = banco::carregar_ini(&tx, &serie_chave)?;
+    numeracao.por(ambiente, "serie", serie);
+    banco::gravar_ini(&tx, &serie_chave, &numeracao)?;
+    let prestador_chave = caminhos::chave_logica(&config_prestador_file(prestador));
+    let mut cfg = banco::carregar_ini(&tx, &prestador_chave)?;
+    garantir_secao_dps(&mut cfg);
+    cfg.por("dps", "tpAmb", ambiente);
+    banco::gravar_ini(&tx, &prestador_chave, &cfg)?;
+    tx.commit()?;
+    Ok(())
 }
 
 // ------------------------------------------------------------------------------- //
@@ -3084,8 +3356,23 @@ fn ler_grupos(prestador: &str) -> Res<Ini> {
     Ok(ini)
 }
 
-fn gravar_grupos(prestador: &str, ini: &Ini) -> Res<()> {
-    banco::save_ini(&grupos_file(prestador), ini)
+fn alterar_grupos_em(
+    con: &rusqlite::Connection, prestador: &str, alterar: impl FnOnce(&mut Ini) -> Res<()>,
+) -> Res<()> {
+    let chave = crate::caminhos::chave_logica(&grupos_file(prestador));
+    let mut ini = banco::carregar_ini(con, &chave)?;
+    ini.garantir_secao("grupos");
+    ini.garantir_secao("membros");
+    alterar(&mut ini)?;
+    banco::gravar_ini(con, &chave, &ini)
+}
+
+fn alterar_grupos(prestador: &str, alterar: impl FnOnce(&mut Ini) -> Res<()>) -> Res<()> {
+    let mut con = banco::conn()?;
+    let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    alterar_grupos_em(&tx, prestador, alterar)?;
+    tx.commit()?;
+    Ok(())
 }
 
 fn nomes_dos_grupos(ini: &Ini) -> Vec<String> {
@@ -3139,17 +3426,18 @@ pub fn add_grupo(prestador: &str, nome: &str) -> Res<()> {
             "O grupo deve ter no máximo {GRUPO_MAX} caracteres."
         )));
     }
-    let mut ini = ler_grupos(prestador)?;
-    let mut nomes = nomes_dos_grupos(&ini);
-    if nomes.iter().any(|n| mesma_caixa(n, nome)) {
-        return Err(Erro::valor(format!(
-            "Já existe um grupo chamado {}.",
-            pyfmt::repr(nome)
-        )));
-    }
-    nomes.push(nome.to_string());
-    regravar_grupos(&mut ini, &nomes);
-    gravar_grupos(prestador, &ini)
+    alterar_grupos(prestador, |ini| {
+        let mut nomes = nomes_dos_grupos(ini);
+        if nomes.iter().any(|n| mesma_caixa(n, nome)) {
+            return Err(Erro::valor(format!(
+                "Já existe um grupo chamado {}.",
+                pyfmt::repr(nome)
+            )));
+        }
+        nomes.push(nome.to_string());
+        regravar_grupos(ini, &nomes);
+        Ok(())
+    })
 }
 
 pub fn rename_grupo(prestador: &str, antigo: &str, novo: &str) -> Res<()> {
@@ -3162,54 +3450,56 @@ pub fn rename_grupo(prestador: &str, antigo: &str, novo: &str) -> Res<()> {
             "O grupo deve ter no máximo {GRUPO_MAX} caracteres."
         )));
     }
-    let mut ini = ler_grupos(prestador)?;
-    let nomes = nomes_dos_grupos(&ini);
-    if !nomes.iter().any(|n| n == antigo) {
-        return Err(Erro::valor(format!(
-            "Grupo {} não encontrado.",
-            pyfmt::repr(antigo)
-        )));
-    }
-    if nomes.iter().any(|n| mesma_caixa(n, novo) && n != antigo) {
-        return Err(Erro::valor(format!(
-            "Já existe um grupo chamado {}.",
-            pyfmt::repr(novo)
-        )));
-    }
-    let nomes: Vec<String> = nomes
-        .into_iter()
-        .map(|n| if n == antigo { novo.to_string() } else { n })
-        .collect();
-    regravar_grupos(&mut ini, &nomes);
-    let membros: Vec<String> = ini
-        .itens("membros")
-        .into_iter()
-        .filter(|(_, g)| aparar(g) == antigo)
-        .map(|(d, _)| d.to_string())
-        .collect();
-    for doc in membros {
-        ini.por("membros", &doc, novo);
-    }
-    gravar_grupos(prestador, &ini)
+    alterar_grupos(prestador, |ini| {
+        let nomes = nomes_dos_grupos(ini);
+        if !nomes.iter().any(|n| n == antigo) {
+            return Err(Erro::valor(format!(
+                "Grupo {} não encontrado.",
+                pyfmt::repr(antigo)
+            )));
+        }
+        if nomes.iter().any(|n| mesma_caixa(n, novo) && n != antigo) {
+            return Err(Erro::valor(format!(
+                "Já existe um grupo chamado {}.",
+                pyfmt::repr(novo)
+            )));
+        }
+        let nomes: Vec<String> = nomes
+            .into_iter()
+            .map(|n| if n == antigo { novo.to_string() } else { n })
+            .collect();
+        regravar_grupos(ini, &nomes);
+        let membros: Vec<String> = ini
+            .itens("membros")
+            .into_iter()
+            .filter(|(_, g)| aparar(g) == antigo)
+            .map(|(d, _)| d.to_string())
+            .collect();
+        for doc in membros {
+            ini.por("membros", &doc, novo);
+        }
+        Ok(())
+    })
 }
 
 pub fn remove_grupo(prestador: &str, nome: &str) -> Res<()> {
-    let mut ini = ler_grupos(prestador)?;
-    let nomes: Vec<String> = nomes_dos_grupos(&ini)
-        .into_iter()
-        .filter(|n| n != nome)
-        .collect();
-    regravar_grupos(&mut ini, &nomes);
-    let membros: Vec<String> = ini
-        .itens("membros")
-        .into_iter()
-        .filter(|(_, g)| aparar(g) == nome)
-        .map(|(d, _)| d.to_string())
-        .collect();
-    for doc in membros {
-        ini.remover_opcao("membros", &doc);
-    }
-    gravar_grupos(prestador, &ini)
+    alterar_grupos(prestador, |ini| {
+        let nomes: Vec<String> = nomes_dos_grupos(ini)
+            .into_iter()
+            .filter(|n| n != nome)
+            .collect();
+        regravar_grupos(ini, &nomes);
+        let membros: Vec<String> = ini
+            .itens("membros")
+            .into_iter()
+            .filter(|(_, g)| aparar(g) == nome)
+            .map(|(d, _)| d.to_string())
+            .collect();
+        for doc in membros {
+            ini.remover_opcao("membros", &doc);
+        }
+        Ok(())
+    })
 }
 
 pub fn get_tomador_grupo(prestador: &str, tomador: &str) -> Res<String> {
@@ -3224,14 +3514,20 @@ pub fn set_tomador_grupo(prestador: &str, tomador: &str, grupo: &str) -> Res<()>
     if tomador.is_empty() {
         return Ok(());
     }
-    let mut ini = ler_grupos(prestador)?;
+    alterar_grupos(prestador, |ini| mudar_grupo(ini, &tomador, grupo))
+}
+
+fn mudar_grupo(ini: &mut Ini, tomador: &str, grupo: &str) -> Res<()> {
     let grupo = aparar(grupo);
     if !grupo.is_empty() && grupo != SEM_GRUPO {
-        ini.por("membros", &tomador, grupo);
-    } else if ini.tem_opcao("membros", &tomador) {
-        ini.remover_opcao("membros", &tomador);
+        if !nomes_dos_grupos(ini).iter().any(|nome| nome == grupo) {
+            return Err(Erro::valor("O grupo mudou ou foi excluído. Escolha um grupo da lista atual."));
+        }
+        ini.por("membros", tomador, grupo);
+    } else {
+        ini.remover_opcao("membros", tomador);
     }
-    gravar_grupos(prestador, &ini)
+    Ok(())
 }
 
 /// Move o cadastro do cliente quando o documento (CNPJ/CPF) é editado: as chaves dele no banco
@@ -3242,23 +3538,36 @@ pub fn rename_tomador(prestador: &str, doc_antigo: &str, doc_novo: &str) -> Res<
     if antigo.is_empty() || antigo == novo {
         return Ok(());
     }
-    if !tomador_cadastrado(prestador, &antigo)? {
-        return Ok(()); // cliente ainda não salvo
+    let mut con = banco::conn()?;
+    let tx = con.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+    if banco::revisao_tomador(&tx, &config_tomador_file(prestador, &antigo))?.is_some() {
+        mover_tomador_em(&tx, prestador, &antigo, &novo)?;
     }
-    if tomador_cadastrado(prestador, &novo)? {
+    tx.commit()?;
+    Ok(())
+}
+
+fn mover_tomador_em(
+    con: &rusqlite::Connection, prestador: &str, antigo: &str, novo: &str,
+) -> Res<()> {
+    conferir_tomador_sem_emissao(con, prestador, antigo)?;
+    if banco::revisao_tomador(con, &config_tomador_file(prestador, novo))?.is_some() {
         return Err(Erro::valor(format!(
             "Já existe um cliente com o documento {}.",
-            format_documento(&novo)
+            format_documento(novo)
         )));
     }
-    let grupo = get_tomador_grupo(prestador, &antigo)?;
-    banco::rename_prefix(
-        &tomador_dir(prestador, &antigo),
-        &tomador_dir(prestador, &novo),
+    banco::rename_prefix_em(
+        con,
+        &tomador_dir(prestador, antigo),
+        &tomador_dir(prestador, novo),
     )?;
-    if !grupo.is_empty() {
-        set_tomador_grupo(prestador, &antigo, "")?; // remove vínculo antigo
-        set_tomador_grupo(prestador, &novo, &grupo)?; // recria no novo documento
-    }
-    Ok(())
+    alterar_grupos_em(con, prestador, |ini| {
+        let grupo = ini.val("membros", antigo, "");
+        ini.remover_opcao("membros", antigo);
+        if !grupo.is_empty() {
+            ini.por("membros", novo, &grupo);
+        }
+        Ok(())
+    })
 }
