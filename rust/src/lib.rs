@@ -12,6 +12,7 @@ pub mod caminhos;
 #[cfg(windows)]
 pub mod dados_windows;
 pub mod catalogo;
+pub mod catalogo_fontes;
 pub mod certificado;
 pub mod chaves;
 pub mod clientes_planilha;

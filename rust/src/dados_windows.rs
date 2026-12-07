@@ -135,8 +135,9 @@ pub(crate) fn servico_registrado() -> bool {
 
 pub(crate) fn metodo_local(metodo: &str) -> bool {
     metodo.starts_with("texto.")
-        // Baixar tabelas grava em logs/tabelas: só o serviço de dados pode.
-        || (metodo.starts_with("catalogo.") && metodo != "catalogo.atualizar_tabelas")
+        // Baixar tabelas e escolher a versão gravam em logs/tabelas: só o serviço de dados pode.
+        || (metodo.starts_with("catalogo.")
+            && !matches!(metodo, "catalogo.atualizar_tabelas" | "catalogo.escolher_versao"))
         || matches!(
             metodo,
             "nucleo.versao"

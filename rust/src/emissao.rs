@@ -19,7 +19,7 @@ use crate::config_dps::{self, Contexto, Forcados};
 use crate::erro::{Erro, Res};
 use crate::ini::Ini;
 use crate::rede::{self, Sessao, Tempo};
-use crate::texto::{aparar, only_chave, only_doc, parse_iso_date};
+use crate::texto::{aparar, chave_nfse_completa, only_chave, only_doc, parse_iso_date};
 use crate::{assinatura, banco, caminhos, cofre, dps_xml, jsonpy, pyfmt, registro, validacao, xml};
 
 /// Tempo máximo (segundos) de cada chamada à SEFIN.
@@ -180,14 +180,24 @@ fn agora_s() -> String {
     chrono::Local::now().format("%Y-%m-%dT%H:%M:%S").to_string()
 }
 
-/// Avisos de compatibilidade do IBS/CBS (Anexo VIII) de um serviço que leva o grupo IBSCBS.
-/// Não bloqueiam: a tabela é preliminar; a SEFIN pode aceitar ou recusar a combinação.
-pub fn avisos_tributacao(form: &cadastro::ServicoForm, rtc_exigido: bool) -> Vec<String> {
+/// Avisos do IBS/CBS de um serviço que leva o grupo IBSCBS: código fora da tabela escolhida
+/// para o ambiente (vigente na competência `data`, AAAA-MM-DD) e combinação que o Anexo VIII
+/// não prevê. Não bloqueiam: as tabelas mudam por data e versão, e a SEFIN é quem decide.
+pub fn avisos_tributacao(form: &cadastro::ServicoForm, rtc_exigido: bool, ambiente: &str, data: &str) -> Vec<String> {
     let trib = crate::texto::only_digits(&form.cTribNac);
     if !(rtc_exigido || form.tem_rtc() || crate::leiaute::so_no_novo(&trib)) {
         return Vec::new();
     }
-    crate::catalogo::avisos_correlacao(&trib, &form.cNBS, &form.rtc_cIndOp, &form.rtc_cClassTrib)
+    let mut avisos = crate::catalogo::avisos_tabelas(ambiente, data, &form.rtc_cIndOp, &form.rtc_CST, &form.rtc_cClassTrib);
+    avisos.extend(crate::catalogo::avisos_correlacao(
+        ambiente,
+        data,
+        &trib,
+        &form.cNBS,
+        &form.rtc_cIndOp,
+        &form.rtc_cClassTrib,
+    ));
+    avisos
 }
 
 struct Registro {
@@ -481,7 +491,12 @@ pub fn preview_emissao_com(
         "resumo": crate::resumo_dps::resumo(&montada.xml)?,
         "xml": String::from_utf8_lossy(&montada.bonito),
         "validation_issues": varredura.get("issues_count").cloned().unwrap_or(json!(0)),
-        "avisos_tributacao": avisos_tributacao(form, rtc_exigido),
+        "avisos_tributacao": avisos_tributacao(
+            form,
+            rtc_exigido,
+            ambiente,
+            &competencia.map(|d| d.format("%Y-%m-%d").to_string()).unwrap_or_default(),
+        ),
     });
     if assinar {
         let cert = cadastro::cert_da_emissao(prestador, form)?;
@@ -2574,7 +2589,7 @@ fn recuperar_ou_transmitir_pendente(
                 let consulta = a.consultar_dps(&p.id_dps, &p.tp_amb)?;
                 if sucesso(&consulta) {
                     let encontrada = chave_da_resposta(&consulta["body"]);
-                    if encontrada.len() == 50 && encontrada.bytes().all(|byte| byte.is_ascii_digit()) {
+                    if chave_nfse_completa(&encontrada) {
                         chave = encontrada;
                     }
                 }

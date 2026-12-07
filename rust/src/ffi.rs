@@ -295,7 +295,10 @@ fn operacao_local_cliente(metodo: &str) -> bool {
         || (metodo.starts_with("catalogo.")
             && !matches!(
                 metodo,
-                "catalogo.atualizar_tabelas" | "catalogo.situacao_tabelas"
+                "catalogo.atualizar_tabelas"
+                    | "catalogo.situacao_tabelas"
+                    | "catalogo.escolher_versao"
+                    | "catalogo.tabelas_em_uso"
             ))
         || matches!(
             metodo,

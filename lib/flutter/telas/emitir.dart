@@ -268,12 +268,37 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
   final rtcIndDest = Suspensa(
     opcoes: const [Opcao('0', 'Sim'), Opcao('1', 'Não')],
   );
-  late final rtcIndOp = Suspensa(
-    opcoes: opcoesDe(jaPares('catalogo.indop_options')),
-  );
-  late final rtcCst = Suspensa(
-    opcoes: opcoesDe(jaPares('catalogo.cst_options')),
-  );
+  late final rtcIndOp = Suspensa(opcoes: _opcoesRtc('catalogo.indop_options'));
+  late final rtcCst = Suspensa(opcoes: _opcoesRtc('catalogo.cst_options'));
+
+  /// As listas do IBS/CBS vêm da tabela escolhida para o ambiente, vigente na competência.
+  Map<String, Object?> get _escopoTabelas => {
+    'ambiente': app.ambiente,
+    'data': _competencia ?? '',
+  };
+
+  List<Opcao> _opcoesRtc(String metodo, [Map<String, Object?> extra = const {}]) =>
+      opcoesDe(jaPares(metodo, {..._escopoTabelas, ...extra}));
+
+  String _tabelasVistas = '';
+
+  /// Refaz as listas do IBS/CBS quando o ambiente, a competência ou as tabelas mudam. O código
+  /// em uso continua escolhido mesmo fora da tabela (a prévia avisa).
+  void _atualizarTabelasRtc() {
+    final chave = '${app.ambiente}|${_competencia ?? ''}|${app.revisaoTabelas}';
+    if (chave == _tabelasVistas) return;
+    _tabelasVistas = chave;
+    for (final (campo, metodo) in [
+      (rtcIndOp, 'catalogo.indop_options'),
+      (rtcCst, 'catalogo.cst_options'),
+    ]) {
+      final valor = campo.valor;
+      campo.opcoes = comCodigoEmUso(_opcoesRtc(metodo), valor);
+      campo.por(valor);
+      campo.avisar();
+    }
+    _classes(rtcCst.valor ?? '', rtcClasse.valor ?? '');
+  }
   final rtcClasse = Suspensa();
   final destTipo = Suspensa(
     opcoes: const [Opcao('CNPJ', 'CNPJ'), Opcao('CPF', 'CPF')],
@@ -358,6 +383,8 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
     };
     app.aoAtualizar(_redesenhar);
     app.aoMudarGrupos.add(_aoMudarGrupos);
+    app.aoMudarTabelas.add(_atualizarTabelasRtc);
+    dataCompetencia.addListener(_atualizarTabelasRtc);
     carregarServico(null);
     if (!app.semPrestador) recarregarTomadores();
     for (final c in _camposRascunho) {
@@ -366,7 +393,11 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
     }
   }
 
-  void _redesenhar() => redesenhar();
+  void _redesenhar() {
+    // O ambiente pode ter mudado (preferências do prestador).
+    _atualizarTabelasRtc();
+    redesenhar();
+  }
 
   void _aoMudarGrupos() {
     gruposSel = null;
@@ -410,6 +441,8 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
     if (atual == this) atual = null;
     _ddTimer?.cancel();
     app.semAtualizar(_redesenhar);
+    app.aoMudarTabelas.remove(_atualizarTabelasRtc);
+    dataCompetencia.removeListener(_atualizarTabelasRtc);
     app.aoMudarCertificados.remove(_conferirCertificados);
     app.aoTrocarPrestador.remove(_aoTrocarPrestador);
     app.recarregarTelas.remove(recarregarTomadores);
@@ -1022,9 +1055,11 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
   }
 
   void _classes(String cst, [String escolhida = '']) {
-    final ops = jaPares('catalogo.class_options', {'cst': cst});
-    rtcClasse.opcoes = opcoesDe(ops);
-    rtcClasse.por(ops.any((o) => o.$1 == escolhida) ? escolhida : null);
+    final ops = cst.isEmpty ? const <Opcao>[] : _opcoesRtc('catalogo.class_options', {'cst': cst});
+    // A classificação em uso só fica se é do mesmo CST (trocar o CST limpa a escolha).
+    final doCst = escolhida.startsWith(cst) && cst.isNotEmpty;
+    rtcClasse.opcoes = doCst ? comCodigoEmUso(ops, escolhida) : ops;
+    rtcClasse.por(rtcClasse.opcoes.any((o) => o.chave == escolhida) ? escolhida : null);
     rtcClasse.avisar();
   }
 
@@ -1215,7 +1250,9 @@ class EmitirState extends State<TelaEmitir> with TelaGuardada<TelaEmitir> {
     rtcIndDest.por(s('rtc_indDest'));
     rtcIndOp.por(s('rtc_cIndOp'));
     rtcCst.por(s('rtc_CST'));
-    _classes(s('rtc_CST'), s('rtc_cClassTrib'));
+    rtcClasse.porValorCru(s('rtc_cClassTrib'));
+    _tabelasVistas = '';
+    _atualizarTabelasRtc();
     destTipo.por(s('dest_tipo').isEmpty ? 'CNPJ' : s('dest_tipo'));
     destDoc.text = s('dest_documento');
     destNome.text = s('dest_xNome');

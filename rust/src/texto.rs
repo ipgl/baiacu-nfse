@@ -93,6 +93,13 @@ pub fn only_chave(valor: &str) -> String {
         .collect()
 }
 
+/// CHAVE DE ACESSO da NFS-e completa, como a SEFIN a devolve: 50 caracteres de 0 a 9 e A a Z.
+/// Tem letras quando o CNPJ do emitente é alfanumérico e, pela NT 009 (item 2.17), no código
+/// aleatório. Quem confere o formato de cada posição é a SEFIN.
+pub fn chave_nfse_completa(valor: &str) -> bool {
+    valor.len() == 50 && valor.bytes().all(|b| b.is_ascii_digit() || b.is_ascii_uppercase())
+}
+
 pub fn upper_text(valor: &str) -> String {
     aparar(valor).to_uppercase()
 }

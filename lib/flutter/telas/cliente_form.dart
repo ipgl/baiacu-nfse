@@ -445,11 +445,13 @@ void abrirCliente(
   final ddRtcDest = d.suspensa(
     opcoes: const [Opcao('0', 'Sim'), Opcao('1', 'Não')],
   );
+  // Tabelas do IBS/CBS escolhidas para o ambiente do prestador, vigentes hoje.
+  final tabelasRtc = <String, Object?>{'ambiente': app.ambiente, 'data': ''};
   final ddRtcIndOp = d.suspensa(
-    opcoes: opcoesDe(jaPares('catalogo.indop_options')),
+    opcoes: opcoesDe(jaPares('catalogo.indop_options', tabelasRtc)),
   );
   final ddRtcCst = d.suspensa(
-    opcoes: opcoesDe(jaPares('catalogo.cst_options')),
+    opcoes: opcoesDe(jaPares('catalogo.cst_options', tabelasRtc)),
   );
   final ddRtcClasse = d.suspensa();
   final ddDestTipo = d.suspensa(opcoes: tiposDocumento);
@@ -562,6 +564,13 @@ void abrirCliente(
   final todasIndOp = ddRtcIndOp.opcoes;
   final todosCst = ddRtcCst.opcoes;
   final classesPorCst = <String, List<Opcao>>{};
+  // Códigos salvos no serviço: continuam escolhidos mesmo fora da tabela em uso (com aviso).
+  var rtcSalvos = (indop: '', cst: '', classe: '');
+  String salvoDe(String chave) => switch (chave) {
+    'indop' => rtcSalvos.indop,
+    'csts' => rtcSalvos.cst,
+    _ => ddRtcCst.valor == rtcSalvos.cst ? rtcSalvos.classe : '',
+  };
   Set<String> compativeis(String chave) => {
     for (final v in (compat[chave] as List?) ?? const []) '$v',
   };
@@ -576,6 +585,8 @@ void abrirCliente(
   void recalcularAvisosTributos() {
     try {
       avisosTributos = ja<List>('catalogo.avisos_correlacao', {
+        ...tabelasRtc,
+        'cst': ddRtcCst.valor ?? '',
         'trib_nac': fTribNac.dd.valor ?? '',
         'nbs': fNbs.dd.valor ?? '',
         'indop': ddRtcIndOp.valor ?? '',
@@ -602,9 +613,13 @@ void abrirCliente(
     final previstos = mostrarTodosTributos
         ? const <String>{}
         : compativeis(chave);
-    campo.opcoes = previstos.isEmpty
+    final lista = previstos.isEmpty
         ? todas
         : [for (final opcao in todas) if (previstos.contains(opcao.chave)) opcao];
+    final salvo = salvoDe(chave);
+    campo.opcoes = selecionada == salvo && !todas.any((o) => o.chave == salvo)
+        ? comCodigoEmUso(lista, salvo)
+        : lista;
     campo.por(campo.opcoes.any((o) => o.chave == selecionada) ? selecionada : null);
     campo.avisar();
   }
@@ -615,7 +630,9 @@ void abrirCliente(
         ? const <Opcao>[]
         : classesPorCst.putIfAbsent(
             cst,
-            () => opcoesDe(jaPares('catalogo.class_options', {'cst': cst})),
+            () => opcoesDe(
+              jaPares('catalogo.class_options', {...tabelasRtc, 'cst': cst}),
+            ),
           );
     aplicarOpcoes(ddRtcClasse, todas, 'cclasstrib', escolhida);
     recalcularAvisosTributos();
@@ -624,6 +641,7 @@ void abrirCliente(
   void atualizarCompatibilidade() {
     try {
       compat = jaMapa('catalogo.compatibilidade', {
+        ...tabelasRtc,
         'nbs': fNbs.dd.valor ?? '',
         'trib_nac': fTribNac.dd.valor ?? '',
       });
@@ -777,6 +795,7 @@ void abrirCliente(
     ddRetIss.por(s('tpRetISSQN'));
     plataformaDigital = sf['rtc_plataforma_digital'] == true;
     ddRtcDest.por(s('rtc_indDest'));
+    rtcSalvos = (indop: s('rtc_cIndOp'), cst: s('rtc_CST'), classe: s('rtc_cClassTrib'));
     ddRtcIndOp.por(s('rtc_cIndOp'));
     ddRtcCst.por(s('rtc_CST'));
     atualizarCompatibilidade();

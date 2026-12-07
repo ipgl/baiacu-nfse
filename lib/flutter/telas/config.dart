@@ -133,8 +133,9 @@ Widget _tituloCartao(String t) => Tx(
   idLayout: 'TamanhosConfiguracoes.rotuloT:$t',
 );
 
-Widget _nota(String t) => Tx(
+Widget _nota(String t, {String? dica}) => Tx(
   t,
+  dica: dica,
   tam: Letra.apoio,
   cor: Colors.grey.shade700,
   largura: TamanhosConfiguracoes.rotuloT2.largura,
@@ -4673,27 +4674,125 @@ class _CartaoAtualizacao extends _Cartao {
 // ------------------------------------------------------------------------------------------- //
 class _CartaoTabelas extends _Cartao {
   _CartaoTabelas(super.pai) {
+    for (final amb in _ambientes) {
+      for (final t in _tabelas) {
+        _listas['$amb|$t'] = Suspensa();
+      }
+    }
+    app.aoMudarTabelas.add(_ler);
     _ler();
   }
 
+  static const _ambientes = [ambProducao, ambHomologacao];
+  static const _tabelas = ['indop', 'classtrib', 'anexo8'];
+  static const _nomes = {
+    'indop': 'Indicador da operação (cIndOp)',
+    'classtrib': 'CST e classificação (cClassTrib)',
+    'anexo8': 'Correlação NBS (Anexo VIII)',
+  };
+
+  final Map<String, Suspensa> _listas = {};
   Map<String, dynamic> _s = const {};
   bool _ocupado = false;
+
+  @override
+  void descartar() {
+    app.aoMudarTabelas.remove(_ler);
+    for (final l in _listas.values) {
+      l.dispose();
+    }
+    super.descartar();
+  }
 
   /// Em segundo plano: abrir Configurações não espera a leitura dos arquivos das tabelas.
   void _ler() {
     chamar<Map>('catalogo.situacao_tabelas').then((v) {
+      if (!_vivo) return;
       _s = Map<String, dynamic>.from(v);
+      _sincronizar();
       redesenhar();
     }, onError: (Object _) {});
   }
 
-  String _linha(String chave, String nome) {
-    final t = Map<String, dynamic>.from((_s[chave] as Map?) ?? const {});
-    if (t.isEmpty) return '$nome: indisponível.';
-    final origem = t['origem'] == 'baixada' ? 'atualizada pelo botão' : 'a que veio com o programa';
-    final data = '${t['consultado_em'] ?? ''}';
-    return '$nome: ${t['quantidade']} registros, $origem'
-        '${data.isEmpty ? '' : ' (consultada em ${dataHora(data)})'}.';
+  List<Map<String, dynamic>> get _versoes => [
+    for (final v in (_s['versoes'] as List?) ?? const []) Map<String, dynamic>.from(v as Map),
+  ];
+
+  String _escolha(String amb, String tabela) =>
+      '${((_s['escolha'] as Map?)?[amb] as Map?)?[tabela] ?? ''}';
+
+  String _maisRecente(String amb, String tabela) =>
+      '${((_s['mais_recente'] as Map?)?[amb] as Map?)?[tabela] ?? ''}';
+
+  /// Versões que servem à tabela no ambiente, da mais nova para a mais velha. Cada uma aparece
+  /// só pela data ("26/11/26"); a mais recente leva "(última)". De onde veio cada tabela fica
+  /// no log. Uma versão com divergência só é marcada na lista aberta.
+  List<Opcao> _opcoes(String amb, String tabela) {
+    final recente = _maisRecente(amb, tabela);
+    final servem = [
+      for (final v in _versoes)
+        if (((v['tabelas'] as List?) ?? const []).contains(tabela) &&
+            (v['ambiente'] == '' || v['ambiente'] == amb))
+          v,
+    ]..sort((a, b) => '${b['data']}'.compareTo('${a['data']}'));
+    return [
+      for (final v in servem)
+        Opcao(
+          '${v['id']}',
+          v['id'] == recente ? '${v['rotulo']} (última)' : '${v['rotulo']}',
+          naLista: v['conferida'] == true ? null : '${v['rotulo']} (com divergência)',
+        ),
+    ];
+  }
+
+  /// As listas mostram a escolha gravada (também depois de um conflito ou de uma recusa).
+  void _sincronizar() {
+    for (final amb in _ambientes) {
+      for (final t in _tabelas) {
+        final l = _listas['$amb|$t']!;
+        l.opcoes = _opcoes(amb, t);
+        l.por(_escolha(amb, t));
+        l.avisar();
+      }
+    }
+  }
+
+  void _escolher(String amb, String tabela, String? id) {
+    if (id == null || id.isEmpty || id == _escolha(amb, tabela)) return;
+    if (!app.temPermissao('config.tabelas.escolher')) {
+      _sincronizar();
+      app.exigirPermissao('config.tabelas.escolher', () => _escolher(amb, tabela, id));
+      return;
+    }
+    final rotulo = _listas['$amb|$tabela']!.textoDe(id);
+    _ocupado = true;
+    redesenhar();
+    app.emSegundoPlano(() async {
+      try {
+        final v = await chamar<Map>('catalogo.escolher_versao', {
+          'ambiente': amb,
+          'tabela': tabela,
+          'versao': id,
+          'revisao': _s['revisao'],
+        });
+        if (_vivo) _s = Map<String, dynamic>.from(v);
+        // Na instalação, quem gravou foi o serviço de dados: a tela relê no próprio processo.
+        ja<Object?>('catalogo.recarregar');
+        app.toast('${_nomes[tabela]} em ${ambRotulos[amb]}: passou a usar a tabela de $rotulo.');
+        if (!Nucleo.modoCliente) app.tabelasMudaram();
+      } on ErroNucleo catch (e) {
+        if (e.tipo == 'RevisaoDesatualizada') {
+          final s = (e.dados as Map?)?['situacao'];
+          if (s is Map && _vivo) _s = Map<String, dynamic>.from(s);
+        }
+        app.toast('$e', erro: true);
+      } catch (e) {
+        app.toast('Não foi possível trocar a tabela: $e', erro: true);
+      }
+      _ocupado = false;
+      if (_vivo) _sincronizar();
+      redesenhar();
+    });
   }
 
   void _atualizar() {
@@ -4703,7 +4802,7 @@ class _CartaoTabelas extends _Cartao {
     }
     _ocupado = true;
     redesenhar();
-    final h = app.toastProgresso('Consultando os portais oficiais…');
+    final h = app.toastProgresso('Procurando tabelas novas…');
     app.emSegundoPlano(() async {
       try {
         final r = Map<String, dynamic>.from(
@@ -4712,53 +4811,111 @@ class _CartaoTabelas extends _Cartao {
             if (etapa != null) app.toastAndamento(h, '$etapa');
           }),
         );
-        // Na instalação, quem baixou foi o serviço: a tela relê as tabelas no próprio processo.
         ja<Object?>('catalogo.recarregar');
-        final partes = [
-          for (final t in (r['tabelas'] as List?) ?? const [])
-            (t as Map)['ok'] == true
-                ? '${t['tabela']}: ${t['quantidade']} registros'
-                : '${t['tabela']}: ${t['erro']}',
+        final ambientes = [
+          for (final a in (r['ambientes'] as List?) ?? const []) Map<String, dynamic>.from(a as Map),
         ];
-        final falhou = ((r['tabelas'] as List?) ?? const []).any(
-          (t) => (t as Map)['ok'] != true,
+        final falhou = ambientes.any((a) => a['ok'] != true);
+        final divergente = ambientes.any((a) => a['novidade'] == true && a['conferida'] != true);
+        app.toastFim(
+          h,
+          ambientes.map((a) => '${a['texto']}').join(' '),
+          erro: falhou,
+          aviso: divergente,
         );
-        app.toastFim(h, partes.join(' · '), erro: falhou);
+        if (r['situacao'] is Map && _vivo) _s = Map<String, dynamic>.from(r['situacao'] as Map);
+        if (!Nucleo.modoCliente) app.tabelasMudaram();
       } catch (e) {
         registrar('Falha ao atualizar as tabelas tributárias: $e', nivel: 'error');
         app.toastFim(h, 'Não foi possível atualizar as tabelas: $e', erro: true);
       }
       _ocupado = false;
-      if (_vivo) _ler();
+      if (_vivo) _sincronizar();
       redesenhar();
     });
   }
 
+  /// "Última verificação em 07/12/2026 às 06:17: nenhuma tabela nova." ou o que mudou.
+  String? _ultima() {
+    final u = _s['ultima'];
+    if (u is! Map || u['em'] == null) return null;
+    final em = '${u['em']}';
+    final quando = em.length >= 16
+        ? '${em.substring(8, 10)}/${em.substring(5, 7)}/${em.substring(0, 4)} às ${em.substring(11, 16)}'
+        : dataHora(em);
+    final ambientes = [for (final a in (u['ambientes'] as List?) ?? const []) a as Map];
+    if (ambientes.isNotEmpty && ambientes.every((a) => a['ok'] == true && a['novidade'] != true)) {
+      return 'Última verificação em $quando: nenhuma tabela nova.';
+    }
+    return 'Última verificação em $quando. ${ambientes.map((a) => '${a['texto']}').join(' ')}';
+  }
+
+  Widget _cabecalho(String t, Tamanho tam) => Tx(
+    t,
+    peso: FontWeight.w600,
+    largura: tam.largura,
+    altura: tam.altura,
+    idLayout: '${tam.id}:$t',
+  );
+
   @override
-  Widget construir(BuildContext context) => _moldura([
-    _tituloCartao('Tabelas tributárias (IBS/CBS)'),
-    _nota(
-      'O cadastro de serviços filtra o indicador da operação (cIndOp), o CST e a '
-      'classificação tributária (cClassTrib) conforme o NBS escolhido, e a prévia e o lote '
-      'avisam das combinações que podem ser recusadas (E0901, E0958). As tabelas vêm do '
-      'portal Conformidade Fácil (cClassTrib) e do Anexo VIII da documentação técnica da NFS-e '
-      '(correlação item × NBS × cIndOp × cClassTrib), que a própria Receita ainda trata como '
-      'preliminar.',
-    ),
-    _nota(_linha('classificacoes', 'Classificação tributária')),
-    _nota(_linha('correlacao', 'Correlação NBS (Anexo VIII)')),
-    lin([
-      Botao.contorno(
-        'Atualizar tabelas tributárias',
-        icone: Icons.sync,
-        desabilitado: _ocupado,
-        aoClicar: _atualizar,
-        largura: TamanhosConfiguracoes.botaoAtualizarTabelas.largura,
-        altura: TamanhosConfiguracoes.botaoAtualizarTabelas.altura,
-        idLayout: 'TamanhosConfiguracoes.botaoAtualizarTabelas',
+  Widget construir(BuildContext context) {
+    final cliente = Nucleo.modoCliente;
+    final ultima = _ultima();
+    return _moldura([
+      _tituloCartao('Tabelas tributárias (IBS/CBS)'),
+      _nota(
+        'As listas do IBS/CBS no cadastro de serviços e na emissão usam a tabela escolhida '
+        'para o ambiente, vigente na data de competência da nota. Um código fora da tabela '
+        'gera aviso na prévia, sem bloquear. A mais recente de cada lista está marcada '
+        'como "(última)".',
       ),
-    ], quebra: true, idLayout: 'Grupo.config.lin.tabelas'),
-  ]);
+      if (cliente)
+        _nota('As tabelas vêm do servidor e valem para todos os computadores conectados.'),
+      lin([
+        _cabecalho('Tabela', TamanhosConfiguracoes.rotuloTabelaTributaria),
+        for (final amb in _ambientes)
+          _cabecalho(ambRotulos[amb]!, TamanhosConfiguracoes.listaVersaoTabela),
+      ], idLayout: 'Grupo.config.tabelas.cabecalho'),
+      for (final t in _tabelas)
+        lin([
+          Tx(
+            _nomes[t]!,
+            largura: TamanhosConfiguracoes.rotuloTabelaTributaria.largura,
+            altura: TamanhosConfiguracoes.rotuloTabelaTributaria.altura,
+            idLayout: 'TamanhosConfiguracoes.rotuloTabelaTributaria:$t',
+          ),
+          for (final amb in _ambientes)
+            ListaSuspensa(
+              estado: _listas['$amb|$t']!,
+              largura: TamanhosConfiguracoes.listaVersaoTabela.largura!,
+              altura: TamanhosConfiguracoes.listaVersaoTabela.altura,
+              buscar: false,
+              desabilitado: _ocupado || _s.isEmpty,
+              aoSelecionar: (v) => _escolher(amb, t, v),
+              idLayout: 'TamanhosConfiguracoes.listaVersaoTabela:$amb:$t',
+            ),
+        ], idLayout: 'Grupo.config.tabelas.linha:$t'),
+      lin([
+        Botao.contorno(
+          'Atualizar tabelas tributárias',
+          icone: Icons.sync,
+          desabilitado: _ocupado,
+          aoClicar: _atualizar,
+          largura: TamanhosConfiguracoes.botaoAtualizarTabelas.largura,
+          altura: TamanhosConfiguracoes.botaoAtualizarTabelas.altura,
+          idLayout: 'TamanhosConfiguracoes.botaoAtualizarTabelas',
+        ),
+        if (ultima != null)
+          Tx(
+            ultima,
+            tam: Letra.apoio,
+            cor: Colors.grey.shade700,
+            idLayout: 'Config.tabelas.ultimaVerificacao',
+          ),
+      ], quebra: true, idLayout: 'Grupo.config.lin.tabelas'),
+    ]);
+  }
 }
 
 // ------------------------------------------------------------------------------------------- //

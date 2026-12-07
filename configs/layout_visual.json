@@ -503,6 +503,13 @@
     },
     "Botao.acesso_servidor.voltarConfiguracoes": {
       "altura": 36.0
+    },
+    "TamanhosConfiguracoes.rotuloT2:As listas do IBS/CBS no cadastro de serviços e na emissão usam a tabela escolhida para o ambiente, vigente na data de competência da nota. Um código fora da tabela gera aviso na prévia, sem bloquear. \"Receita\" são as tabelas da calculadora oficial do IBS/CBS, conferidas com as publicadas no gov.br; \"fixa\" é a planilha publicada.": {
+      "texto": "As listas do IBS/CBS no cadastro de serviços e na emissão usam a tabela escolhida para o ambiente, vigente na data de competência da nota. Um código fora da tabela gera aviso na prévia, sem bloquear.",
+      "oculto": false
+    },
+    "TamanhosConfiguracoes.rotuloT2:A correlação NBS (Anexo VIII) da Receita difere em parte da planilha publicada; ela só orienta o preenchimento.": {
+      "oculto": true
     }
   }
 }

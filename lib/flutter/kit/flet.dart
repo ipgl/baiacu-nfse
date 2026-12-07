@@ -1708,6 +1708,13 @@ List<Opcao> opcoesDe(Iterable<(String, String)> pares) => [
   for (final (c, t) in pares) Opcao(c, t),
 ];
 
+/// A lista com o código em uso no topo quando ele não faz parte dela (tabela tributária de
+/// outra versão ou data): o valor salvo continua escolhido e visível.
+List<Opcao> comCodigoEmUso(List<Opcao> opcoes, String? valor) =>
+    valor == null || valor.isEmpty || opcoes.any((o) => o.chave == valor)
+    ? opcoes
+    : [Opcao(valor, '$valor - Fora da tabela em uso', legado: true), ...opcoes];
+
 /// Estado de uma lista suspensa que a tela muda por conta própria (valor, texto digitado,
 /// opções): a lista se redesenha a cada [avisar].
 class Suspensa extends ChangeNotifier {

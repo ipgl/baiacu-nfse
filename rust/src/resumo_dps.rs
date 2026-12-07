@@ -240,6 +240,11 @@ fn de_opcoes(opcoes: &catalogo::Opcoes, c: &str) -> String {
         .unwrap_or_else(|| c.to_string())
 }
 
+/// O rótulo de uma tabela tributária, ou só o código quando nenhuma versão o conhece.
+fn de_rotulo(rotulo: String, c: &str) -> String {
+    if rotulo.is_empty() { c.to_string() } else { rotulo.split_whitespace().collect::<Vec<_>>().join(" ") }
+}
+
 fn data_br(v: &str) -> Option<String> {
     let b = v.as_bytes();
     let ok = b.len() >= 10
@@ -284,9 +289,9 @@ fn formatar(tag: &str, pai: &str, v: &str) -> String {
         "regEspTrib" => de_tabela("REG_ESP_TRIB", v),
         "cTribNac" => de_opcoes(catalogo::tribnac_options(), v),
         "cNBS" => de_opcoes(catalogo::nbs_options(), v),
-        "cIndOp" => de_opcoes(catalogo::indop_options(), v),
-        "CST" if pai != "piscofins" => de_opcoes(&catalogo::cst_options(), v),
-        "CSTReg" => de_opcoes(&catalogo::cst_options(), v),
+        "cIndOp" => de_rotulo(catalogo::rotulo_indop(v), v),
+        "CST" if pai != "piscofins" => de_rotulo(catalogo::rotulo_cst(v), v),
+        "CSTReg" => de_rotulo(catalogo::rotulo_cst(v), v),
         "cClassTrib" | "cClassTribReg" => {
             let r = catalogo::classtrib_rotulo(v);
             if r.is_empty() { v.to_string() } else { r }

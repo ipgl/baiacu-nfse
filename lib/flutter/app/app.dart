@@ -267,7 +267,14 @@ class App {
           evento['evento'] == 'tomadores_alterados') {
         clientesMudaram();
       }
+      if (evento['evento'] == 'tabelas_alteradas') {
+        unawaited(buscarTabelasDoServidor());
+      }
     });
+    if (!_tabelasPedidas) {
+      _tabelasPedidas = true;
+      unawaited(buscarTabelasDoServidor());
+    }
     final p = prestador;
     unawaited(canal.chamar<Object?>(
       p.isEmpty ? 'parar' : 'acompanhar',
@@ -398,6 +405,36 @@ class App {
     for (final f in List.of(recarregarTelas)) {
       f();
     }
+  }
+
+  /// As tabelas tributárias em uso (versão escolhida ou baixada) mudaram: as telas refazem as
+  /// listas do IBS/CBS. A revisão sobe a cada mudança.
+  final List<VoidCallback> aoMudarTabelas = [];
+  int revisaoTabelas = 0;
+  bool _tabelasPedidas = false;
+  void tabelasMudaram() {
+    revisaoTabelas++;
+    for (final f in List.of(aoMudarTabelas)) {
+      f();
+    }
+    atualizar();
+  }
+
+  /// Modo Cliente: usa as tabelas tributárias do servidor (este computador não baixa nada).
+  /// Sem resposta, ficam as que vieram com o programa.
+  Future<void> buscarTabelasDoServidor() async {
+    try {
+      final dados = await chamar<Object?>('catalogo.tabelas_em_uso');
+      await chamar<Object?>('catalogo.usar_tabelas_do_servidor', {'dados': dados});
+    } catch (_) {
+      if (encerrada) return;
+      toast(
+        'Não foi possível receber as tabelas tributárias do servidor. As listas do IBS/CBS usam as que vieram com o programa.',
+        erro: true,
+      );
+      return;
+    }
+    if (!encerrada) tabelasMudaram();
   }
 
   /// Os grupos mudaram (nomes/associações): filtros e caches que dependem deles caem.

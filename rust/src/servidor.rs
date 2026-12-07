@@ -73,6 +73,9 @@ struct Estado {
     postgres: Option<BancoPostgres>,
     computadores: Option<Arc<ControleComputadores>>,
     chaves_mutacao: [Mutex<()>; 64],
+    /// Muda quando as tabelas tributárias (versões ou escolha) mudam: cada computador conectado
+    /// recebe "tabelas_alteradas" e busca as novas.
+    tabelas: Arc<watch::Sender<u64>>,
 }
 
 struct Retomada {
@@ -500,7 +503,10 @@ async fn servir_com_acesso(
         postgres,
         computadores,
         chaves_mutacao: std::array::from_fn(|_| Mutex::new(())),
+        tabelas: Arc::new(watch::channel(0).0),
     });
+    let aviso_tabelas = Arc::clone(&estado.tabelas);
+    crate::catalogo::ao_mudar(move || aviso_tabelas.send_modify(|n| *n += 1));
     let _distribuidor = Distribuidor(tokio::spawn(distribuir_alteracoes(Arc::clone(&estado))));
     let _cofre = estado.postgres.is_none().then(|| {
         let parar = Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -647,6 +653,8 @@ async fn conectar(
     ));
     let mut escopo = None;
     let mut eventos = estado.eventos.subscribe();
+    let mut tabelas = estado.tabelas.subscribe();
+    let mut tabelas_vivas = true;
     let mut pendente: Option<tokio::task::JoinHandle<(Arc<Evento>, Res<()>)>> = None;
     let mut presenca = Presenca { sessoes: &estado.sessoes, sessao: None, conexao: conexao.0 };
     let mut batida = tokio::time::interval_at(
@@ -685,6 +693,14 @@ async fn conectar(
                 if let Some(quadro) = quadro {
                     enviar(&mut socket, &quadro).await?;
                 }
+            }
+            mudou = tabelas.changed(), if tabelas_vivas && presenca.sessao.is_some() => {
+                if mudou.is_err() {
+                    tabelas_vivas = false;
+                    continue;
+                }
+                let revisao = *tabelas.borrow_and_update();
+                enviar(&mut socket, &json!({"evento":"tabelas_alteradas", "revisao": revisao})).await?;
             }
             chamada = chamadas.join_next(), if !chamadas.is_empty() => {
                 if let Some(Ok(quadro)) = chamada {
@@ -772,6 +788,8 @@ async fn conectar(
                             match metodo {
                                 Metodo::Entrar | Metodo::Retomar => {
                                     presenca.sessao = resposta["ok"]["sessao"].as_u64().map(|n| n as u32);
+                                    // Quem acaba de entrar busca as tabelas; só avisa as próximas mudanças.
+                                    tabelas.borrow_and_update();
                                     let nome = resposta["ok"]["usuario"]["nome"].as_str().unwrap_or_default();
                                     if matches!(metodo, Metodo::Entrar) {
                                         operacoes::registrar(nome, &origem.computador, "", "entrou no Baiacu", false);

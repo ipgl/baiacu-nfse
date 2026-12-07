@@ -1716,10 +1716,12 @@ impl ServicoForm {
             if !["0", "1"].contains(&self.rtc_indDest.as_str()) {
                 erro("IBS/CBS: indique se o destinatário é o próprio adquirente.");
             }
-            if !catalogo::valid_indop(&self.rtc_cIndOp) {
+            // Só o formato bloqueia: um código fora da tabela escolhida vira aviso na prévia
+            // (emissao::avisos_tributacao), porque as tabelas mudam por data e por versão.
+            if !catalogo::formato_indop(&self.rtc_cIndOp) {
                 erro("IBS/CBS: selecione um código indicador da operação válido.");
             }
-            if !catalogo::valid_classification(&self.rtc_CST, &self.rtc_cClassTrib) {
+            if !catalogo::formato_classificacao(&self.rtc_CST, &self.rtc_cClassTrib) {
                 erro("IBS/CBS: selecione CST e classificação tributária compatíveis com NFS-e.");
             }
             if nbs.len() != 9 {

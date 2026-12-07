@@ -359,6 +359,8 @@ fn permitido(metodo: &str) -> bool {
             | "backup.em_andamento"
             | "catalogo.atualizar_tabelas"
             | "catalogo.situacao_tabelas"
+            | "catalogo.escolher_versao"
+            | "catalogo.tabelas_em_uso"
             | "catalogo.recarregar"
             | "cadastro.list_prestadores"
             | "cadastro.list_prestadores_para_vincular"

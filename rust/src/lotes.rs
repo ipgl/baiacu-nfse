@@ -206,13 +206,14 @@ fn conferir_linha(prestador: &str, linha: &Linha, ambiente: &str) -> Res<()> {
     Ok(())
 }
 
-/// Avisos de compatibilidade tributária (Anexo VIII) de cada linha, para a tela mostrar antes
+/// Avisos tributários (tabela escolhida e Anexo VIII) de cada linha, para a tela mostrar antes
 /// de transmitir. Não bloqueia.
 fn avisos_tributacao(prestador: &str, lote: &Lote) -> Res<Value> {
     validar(prestador, lote)?;
+    let ambiente = crate::cadastro::get_ambiente(prestador)?;
     let mut out = Vec::new();
     for linha in &lote.linhas {
-        let avisos = emissao::avisos_tributacao(&linha.form, false);
+        let avisos = emissao::avisos_tributacao(&linha.form, false, &ambiente, &linha.competencia);
         if !avisos.is_empty() {
             out.push(json!({"linha": linha.id, "servico": linha.servico, "tomador": linha.tomador, "avisos": avisos}));
         }
@@ -579,7 +580,7 @@ pub(crate) fn chave_nfse_resultado(resultado: &Value) -> Option<&str> {
     ]
     .into_iter()
     .filter_map(Value::as_str)
-    .find(|s| s.len() == 50 && s.bytes().all(|b| b.is_ascii_digit()))
+    .find(|s| crate::texto::chave_nfse_completa(s))
 }
 
 pub(crate) fn numero_nfse_resultado(resultado: &Value) -> Option<&str> {

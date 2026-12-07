@@ -257,6 +257,14 @@ impl Sessao {
         metodo: &str,
         r: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
     ) -> Res<Resposta> {
+        Self::concluir_ate(metodo, r, 1 << 30)
+    }
+
+    fn concluir_ate(
+        metodo: &str,
+        r: Result<ureq::http::Response<ureq::Body>, ureq::Error>,
+        limite: u64,
+    ) -> Res<Resposta> {
         let mut r = r.map_err(traduzir)?;
         let status = r.status();
         let cabecalhos: Vec<(String, String)> = r
@@ -276,7 +284,7 @@ impl Sessao {
             _ => r
                 .body_mut()
                 .with_config()
-                .limit(1 << 30)
+                .limit(limite)
                 .read_to_vec()
                 .map_err(traduzir)?,
         };
@@ -296,6 +304,16 @@ impl Sessao {
             pedido = pedido.header(*k, *v);
         }
         Self::concluir("GET", pedido.call())
+    }
+
+    /// GET que recusa um corpo maior que `limite` bytes. Para pedidos com `Range`: um servidor
+    /// que ignore a faixa e mande o arquivo inteiro não faz o programa baixar tudo.
+    pub fn get_ate(&self, url: &str, cabecalhos: &[(&str, &str)], limite: u64) -> Res<Resposta> {
+        let mut pedido = self.agente.get(url);
+        for (k, v) in cabecalhos {
+            pedido = pedido.header(*k, *v);
+        }
+        Self::concluir_ate("GET", pedido.call(), limite)
     }
 
     /// GET de um arquivo grande direto para o disco, avisando quantos bytes já chegaram.

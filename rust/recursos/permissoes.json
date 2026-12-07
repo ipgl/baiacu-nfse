@@ -574,12 +574,22 @@
   },
   {
     "id": "config.tabelas",
-    "rotulo": "Atualizar as tabelas tributárias (cClassTrib e Anexo VIII)",
+    "rotulo": "Atualizar as tabelas tributárias",
     "pai": "config",
     "padrao": 3,
     "fixo": false,
     "metodos": [
       "catalogo.atualizar_tabelas"
+    ]
+  },
+  {
+    "id": "config.tabelas.escolher",
+    "rotulo": "Escolher a versão das tabelas tributárias",
+    "pai": "config",
+    "padrao": 3,
+    "fixo": false,
+    "metodos": [
+      "catalogo.escolher_versao"
     ]
   },
   {

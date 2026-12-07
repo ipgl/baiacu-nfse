@@ -1,0 +1,207 @@
+{
+  "fonte": "https://www.gov.br/nfse/pt-br/biblioteca/documentacao-tecnica/rtc/anexovii-indop_ibscbs_v1-03-00-nt009.xlsx",
+  "versao": "v1.03.00 (NT 009)",
+  "consultado_em": "2026-12-06",
+  "operacoes": [
+    {
+      "codigo": "010101",
+      "tipo": "Bem Móvel Material",
+      "local": "Estabelecimento do fornecedor como o local da entrega ou disponibilização do bem ao destinatário"
+    },
+    {
+      "codigo": "010102",
+      "tipo": "Bem Móvel Material",
+      "local": "Local da realização da operação e sua retirada"
+    },
+    {
+      "codigo": "010103",
+      "tipo": "Bem Móvel Material",
+      "local": "Endereço do destinatário fornecido para entrega ou disponibilização (assim considerado o destino final indicado pelo adquirente)"
+    },
+    {
+      "codigo": "010104",
+      "tipo": "Bem Móvel Material",
+      "local": "Local onde se encontra o bem móvel material"
+    },
+    {
+      "codigo": "010105",
+      "tipo": "Bem Móvel Material",
+      "local": "Local onde se encontra o bem móvel material (Local da retirada)"
+    },
+    {
+      "codigo": "010106",
+      "tipo": "Bem Móvel Material",
+      "local": "Local do domicílio principal do adquirente (estabelecimento matriz)"
+    },
+    {
+      "codigo": "010201",
+      "tipo": "Aquisição de veículo automotor terrestre, aquático ou aéreo",
+      "local": "Domicílio principal do destinatário"
+    },
+    {
+      "codigo": "010202",
+      "tipo": "Aquisição de veículo automotor em licitação promovida pelo poder público de bem apreendido ou abandonado ou leilão judicial",
+      "local": "Domicílio principal do destinatário"
+    },
+    {
+      "codigo": "020101",
+      "tipo": "Operação com bem imóvel, bem móvel imaterial, inclusive direito, relacionada a bem imóvel",
+      "local": "Localidade do imóvel"
+    },
+    {
+      "codigo": "020102",
+      "tipo": "Operação com bem imóvel, bem móvel imaterial, inclusive direito, relacionada a Bem Imóvel de Características Especiais (BICE)",
+      "local": "Localidade do imóvel (BICE)"
+    },
+    {
+      "codigo": "020201",
+      "tipo": "Serviço prestado fisicamente sobre bem imóvel",
+      "local": "Localidade do imóvel"
+    },
+    {
+      "codigo": "020202",
+      "tipo": "Serviço prestado fisicamente sobre bem imóvel",
+      "local": "Localidade do imóvel (BICE)"
+    },
+    {
+      "codigo": "020301",
+      "tipo": "Serviço de administração e intermediação de bem imóvel",
+      "local": "Localidade do imóvel"
+    },
+    {
+      "codigo": "020401",
+      "tipo": "Serviços de locação, sublocação, arrendamento, direito de passagem ou permissão de uso, compartilhado ou não, de ferrovia, rodovia, postes, cabos, dutos e condutos de qualquer natureza (quando caracterize operação tributável pelo ISSQN)",
+      "local": "Localidade do imóvel (BICE)"
+    },
+    {
+      "codigo": "030101",
+      "tipo": "Serviço prestado fisicamente sobre a pessoa ou fruído presencialmente por pessoa física",
+      "local": "Estabelecimento do fornecedor como local da prestação"
+    },
+    {
+      "codigo": "030102",
+      "tipo": "Serviço prestado fisicamente sobre a pessoa ou fruído presencialmente por pessoa física",
+      "local": "Local da prestação do serviço diverso do estabelecimento do fornecedor"
+    },
+    {
+      "codigo": "040101",
+      "tipo": "Serviço de planejamento, organização e administração de feiras, exposições, congressos, espetáculos, exibições e congêneres",
+      "local": "Local do evento a que se refere o serviço"
+    },
+    {
+      "codigo": "050101",
+      "tipo": "Serviço prestado fisicamente sobre bem móvel material",
+      "local": "Estabelecimento do fornecedor como local da prestação"
+    },
+    {
+      "codigo": "050102",
+      "tipo": "Serviço prestado fisicamente sobre bem móvel material",
+      "local": "Local da prestação do serviço diverso do estabelecimento do fornecedor"
+    },
+    {
+      "codigo": "050201",
+      "tipo": "Serviços portuários",
+      "local": "Local do porto como local da prestação"
+    },
+    {
+      "codigo": "060101",
+      "tipo": "Serviço de transporte de passageiros",
+      "local": "Local de início do transporte"
+    },
+    {
+      "codigo": "070101",
+      "tipo": "Serviço de transporte de carga",
+      "local": "Endereço fornecido para entrega do bem"
+    },
+    {
+      "codigo": "070102",
+      "tipo": "Serviço de transporte de carga",
+      "local": "Local da retirada do bem"
+    },
+    {
+      "codigo": "080101",
+      "tipo": "Serviço de exploração de via",
+      "local": "Local da prestação correspondente à extensão da via explorada, proporcionalmente ao território dos entes tributantes"
+    },
+    {
+      "codigo": "090101",
+      "tipo": "Serviço de telefonia fixa e demais serviços de comunicação prestados por meio de cabos, fios, fibras e meios similares",
+      "local": "Local de instalação do terminal"
+    },
+    {
+      "codigo": "090102",
+      "tipo": "Serviço de telefonia fixa e demais serviços de comunicação prestados por meio de cabos, fios, fibras e meios similares",
+      "local": "Local do domicílio principal do adquirente (assim considerada a matriz), nas aquisições realizadas de forma centralizada por contribuinte sujeito ao regime regular do IBS e da CBS que possui mais de um estabelecimento e que não estejam sujeitas a vedação à apropriação de créditos"
+    },
+    {
+      "codigo": "100101",
+      "tipo": "Cessão de espaço para prestação de serviços publicitários, em operações onerosas",
+      "local": "Local do domicílio principal do adquirente residente ou domiciliado no País. Nas aquisições indicadas no art. 11, §4º, II, considera-se domicílio principal do adquirente o estabelecimento matriz"
+    },
+    {
+      "codigo": "100102",
+      "tipo": "Cessão de espaço para prestação de serviços publicitários, em operações onerosas",
+      "local": "Local do domicílio principal do destinatário residente ou domiciliado no País, caso o adquirente não seja residente ou domiciliado no País"
+    },
+    {
+      "codigo": "100201",
+      "tipo": "Cessão de espaço para prestação de serviços publicitários, em operações não onerosas",
+      "local": "local do domicílio principal do destinatário residente ou domiciliado no País"
+    },
+    {
+      "codigo": "100301",
+      "tipo": "Demais serviços, em operações onerosas",
+      "local": "Local do domicílio principal do adquirente residente ou domiciliado no País. Nas aquisições indicadas no art. 11, §4º, II, considera-se domicílio principal do adquirente o estabelecimento matriz"
+    },
+    {
+      "codigo": "100302",
+      "tipo": "Demais serviços, em operações onerosas",
+      "local": "Local do domicílio principal do destinatário residente ou domiciliado no País, caso o adquirente não seja residente ou domiciliado no País"
+    },
+    {
+      "codigo": "100401",
+      "tipo": "Demais serviços, em operações não onerosas",
+      "local": "local do domicílio principal do destinatário residente ou domiciliado no País"
+    },
+    {
+      "codigo": "100501",
+      "tipo": "Demais bens, em operações onerosas",
+      "local": "Local do domicílio principal do adquirente residente ou domiciliado no País. Nas aquisições indicadas no art. 11, §4º, II, considera-se domicílio principal do adquirente o estabelecimento matriz"
+    },
+    {
+      "codigo": "100502",
+      "tipo": "Demais bens, em operações onerosas",
+      "local": "Local do domicílio principal do destinatário residente ou domiciliado no País, caso o adquirente não seja residente ou domiciliado no País"
+    },
+    {
+      "codigo": "100601",
+      "tipo": "Demais bens, em operações não onerosas",
+      "local": "local do domicílio principal do destinatário residente ou domiciliado no País"
+    },
+    {
+      "codigo": "110101",
+      "tipo": "Operações com abastecimento de água, gás canalizado e energia elétrica",
+      "local": "Local da entrega ou disponibilização"
+    },
+    {
+      "codigo": "110201",
+      "tipo": "Operações com abastecimento de água, gás canalizado e energia elétrica",
+      "local": "Local do estabelecimento principal do adquirente (assim considerada a matriz), conforme §4º do art. 11"
+    },
+    {
+      "codigo": "120101",
+      "tipo": "Nas aquisições de energia elétrica realizadas de forma multilateral",
+      "local": "Local do estabelecimento do agente ou de seus representados que figurem na posição devedora da liquidação financeira apurada pela Câmara de Comercialização de Energia Elétrica"
+    },
+    {
+      "codigo": "130101",
+      "tipo": "Operações de transporte dutoviário de gás natural",
+      "local": "Local do estabelecimento principal do fornecedor"
+    },
+    {
+      "codigo": "130201",
+      "tipo": "Operações de transporte dutoviário de gás natural",
+      "local": "Local do estabelecimento principal do adquirente"
+    }
+  ]
+}

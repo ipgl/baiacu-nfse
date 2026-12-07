@@ -72,31 +72,62 @@ pub fn executar(metodo: &str, a: &Value) -> Option<Res<Value>> {
             catalogo::preload();
             Ok(Value::Null)
         }
-        "catalogo.indop_options" => Ok(pares(catalogo::indop_options())),
-        "catalogo.cst_options" => Ok(pares(&catalogo::cst_options())),
+        // Consultas das tabelas com versão: `ambiente` ("1" produção, "2" homologação) e
+        // `data` (AAAA-MM-DD; vazio = hoje) escolhem a tabela vigente.
+        "catalogo.indop_options" => Ok(pares(&catalogo::indop_options(texto_ou(a, "ambiente", "1"), texto_ou(a, "data", "")))),
+        "catalogo.cst_options" => Ok(pares(&catalogo::cst_options(texto_ou(a, "ambiente", "1"), texto_ou(a, "data", "")))),
         "catalogo.compatibilidade" => Ok(catalogo::compatibilidade(
+            texto_ou(a, "ambiente", "1"),
+            texto_ou(a, "data", ""),
             texto(a, "nbs").unwrap_or(""),
             texto(a, "trib_nac").unwrap_or(""),
         )),
-        "catalogo.avisos_correlacao" => js(catalogo::avisos_correlacao(
-            texto(a, "trib_nac").unwrap_or(""),
-            texto(a, "nbs").unwrap_or(""),
-            texto(a, "indop").unwrap_or(""),
-            texto(a, "cclasstrib").unwrap_or(""),
-        )),
+        "catalogo.avisos_correlacao" => {
+            let (amb, data) = (texto_ou(a, "ambiente", "1"), texto_ou(a, "data", ""));
+            let mut avisos = catalogo::avisos_tabelas(
+                amb,
+                data,
+                texto_ou(a, "indop", ""),
+                texto_ou(a, "cst", ""),
+                texto_ou(a, "cclasstrib", ""),
+            );
+            avisos.extend(catalogo::avisos_correlacao(
+                amb,
+                data,
+                texto(a, "trib_nac").unwrap_or(""),
+                texto(a, "nbs").unwrap_or(""),
+                texto(a, "indop").unwrap_or(""),
+                texto(a, "cclasstrib").unwrap_or(""),
+            ));
+            js(avisos)
+        }
         "catalogo.situacao_tabelas" => Ok(catalogo::situacao_tabelas()),
+        "catalogo.escolher_versao" => (|| {
+            catalogo::escolher_versao(
+                texto(a, "ambiente")?,
+                texto(a, "tabela")?,
+                texto(a, "versao")?,
+                a.get("revisao").and_then(Value::as_u64),
+            )
+        })(),
+        "catalogo.tabelas_em_uso" => Ok(catalogo::tabelas_em_uso()),
+        "catalogo.usar_tabelas_do_servidor" => catalogo::usar_tabelas_do_servidor(a.get("dados").unwrap_or(&Value::Null)),
         "catalogo.recarregar" => {
             catalogo::recarregar();
             Ok(Value::Null)
         }
-        "catalogo.class_options" => texto(a, "cst").map(|c| pares(&catalogo::class_options(c))),
+        "catalogo.class_options" => texto(a, "cst")
+            .map(|c| pares(&catalogo::class_options(texto_ou(a, "ambiente", "1"), texto_ou(a, "data", ""), c))),
         "catalogo.tribnac_options" => Ok(pares(catalogo::tribnac_options())),
         "catalogo.nbs_options" => Ok(pares(catalogo::nbs_options())),
-        "catalogo.valid_indop" => texto(a, "codigo").and_then(|c| js(catalogo::valid_indop(c))),
+        "catalogo.valid_indop" => texto(a, "codigo")
+            .and_then(|c| js(catalogo::valid_indop(texto_ou(a, "ambiente", "1"), texto_ou(a, "data", ""), c))),
         "catalogo.valid_tribnac" => texto(a, "codigo").and_then(|c| js(catalogo::valid_tribnac(c))),
         "catalogo.valid_nbs" => texto(a, "codigo").and_then(|c| js(catalogo::valid_nbs(c))),
         "catalogo.valid_classification" => (|| {
             js(catalogo::valid_classification(
+                texto_ou(a, "ambiente", "1"),
+                texto_ou(a, "data", ""),
                 texto(a, "cst")?,
                 texto(a, "codigo")?,
             ))

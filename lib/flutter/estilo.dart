@@ -1131,6 +1131,20 @@ abstract final class TamanhosConfiguracoes {
     id: 'TamanhosConfiguracoes.botaoAbrirPastaLogs',
   );
 
+  /// Nome de cada tabela tributária no cartão de versões (Emissão)
+  static const rotuloTabelaTributaria = Tamanho(
+    largura: 240,
+    altura: null,
+    id: 'TamanhosConfiguracoes.rotuloTabelaTributaria',
+  );
+
+  /// Lista da versão de uma tabela tributária por ambiente (Emissão)
+  static const listaVersaoTabela = Tamanho(
+    largura: 290,
+    altura: null,
+    id: 'TamanhosConfiguracoes.listaVersaoTabela',
+  );
+
   /// Atualizar tabelas tributárias (Avançado › Emissão)
   static const botaoAtualizarTabelas = Tamanho(
     largura: null,

@@ -181,6 +181,7 @@ pub(crate) fn rotulo(metodo: &str) -> Option<Rotulo> {
         "lotes.retransmitir" => ("retransmitiu um lote", "retransmitir um lote"),
         "lotes.finalizar" => ("concluiu um lote", "concluir um lote"),
         "catalogo.atualizar_tabelas" => ("atualizou as tabelas tributárias", "atualizar as tabelas tributárias"),
+        "catalogo.escolher_versao" => ("escolheu a versão de uma tabela tributária", "escolher a versão de uma tabela tributária"),
         "registro.configurar" => ("alterou a configuração dos logs", "alterar a configuração dos logs"),
         _ => return None,
     };
